@@ -39,6 +39,20 @@ export function installPurchasePoolActions(context) {
           const decisions = {};
           for (const [code, choice] of Object.entries(e.data.decisions || {})) if (choice === 'carry' || Object.hasOwn(CANCEL_REASONS, choice)) decisions[safeName(code)] = choice;
           put(name, closeRequest(requests[name], decisions, {at, by}));
+        } else if (action === 'rename') {
+          // Rename a work order: its rows, notes, customer Final and 處理中 history move together.
+          const from = safeName(e.data.from), to = safeName(e.data.to);
+          if (!validName(to)) throw Error('新名稱不能空白、不能以 __ 開頭，也不能含 . / [ ] * ` ~');
+          if (from === to) throw Error('新名稱和原本一樣');
+          if (!drafts[from]) throw Error(`找不到工作單 ${from}，請重新整理`);
+          if (drafts[to] || requests[to]) throw Error(`${to} 已經有工作單，請換一個名稱`);
+          (patch.drafts ||= {})[to] = drafts[from];
+          patch.drafts[from] = context.deleteField();
+          fields.push(new context.FieldPath('drafts', to), new context.FieldPath('drafts', from));
+          if (requests[from]) {
+            put(to, {...requests[from], name: to, renamedFrom: from, updatedAt: at});
+            put(from, context.deleteField());
+          }
         } else throw Error('未知的動作');
         for (const name of prunable({requests}, brisbaneDate())) if (!patch.pool?.requests?.[name]) put(name, context.deleteField());
         if (!fields.length) throw Error('沒有需要更新的資料');

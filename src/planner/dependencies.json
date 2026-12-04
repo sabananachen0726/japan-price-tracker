@@ -468,6 +468,17 @@
         "renderPurchaseOverview"
       ],
       "imports": [
+        "currentKey",
+        "loadWork",
+        "saveFingerprints",
+        "orderBaselines",
+        "orderConflicts",
+        "orderPending",
+        "localRecovery",
+        "flushRecovery",
+        "storeLocal",
+        "updateWorkSelect",
+        "renderAll",
         "$",
         "allPis",
         "compareContainerIds",

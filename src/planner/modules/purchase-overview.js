@@ -10,7 +10,7 @@ export const definition = {
     "name": "renderPurchaseOverview",
     "kind": "function"
   }],
-  "imports": ["$", "allPis", "compareContainerIds", "deferredDrafts", "dirtyDrafts", "esc", "events", "fmt", "plannerRole", "state", "trackerFeed"],
+  "imports": ["currentKey", "loadWork", "saveFingerprints", "orderBaselines", "orderConflicts", "orderPending", "localRecovery", "flushRecovery", "storeLocal", "updateWorkSelect", "renderAll", "$", "allPis", "compareContainerIds", "deferredDrafts", "dirtyDrafts", "esc", "events", "fmt", "plannerRole", "state", "trackerFeed"],
   "writes": ["purchasePool", "renderPurchaseOverview"]
 };
 const view = {tab: 'drafts', closing: '', allArrived: false, status: '', statusKind: '', pendingRequest: ''};
@@ -40,7 +40,7 @@ export function register(context) {
   const draftCard = ([k, d]) => {
     const own = Object.values(d.rows || {}).filter(x => +x > 0);
     const status = context.deferredDrafts[k]?.updatedAt ? (context.dirtyDrafts.has(k) ? '已提交 · 有本機未提交修改' : '已提交') : context.deferredDrafts[k]?.preparedAt ? '已安排，待提交' : '本機未提交草稿';
-    return `<div class="panel"><div class="row between"><div><b>${context.esc(k)}</b> <span class="tag">${context.esc(status)}</span> · ${context.esc(d.kind === 'frozen' ? '冷凍' : '乾貨')} · 到倉 ${context.esc(d.arrival || '未設定')}<br><span class="muted">${own.length} 款 · ${context.fmt(own.reduce((n, x) => n + (+x || 0), 0))} 箱 · ${Object.values(d.itemNotes || {}).filter(n => String(n).trim()).length} 項商品備註</span></div><div class="row"><button data-open="${context.esc(k)}">開啟</button><button data-delete="${context.esc(k)}" class="admin-only" ${admin() ? '' : 'hidden'}>刪除</button></div></div></div>`;
+    return `<div class="panel"><div class="row between"><div><b>${context.esc(k)}</b> <span class="tag">${context.esc(status)}</span> · ${context.esc(d.kind === 'frozen' ? '冷凍' : '乾貨')} · 到倉 ${context.esc(d.arrival || '未設定')}<br><span class="muted">${own.length} 款 · ${context.fmt(own.reduce((n, x) => n + (+x || 0), 0))} 箱 · ${Object.values(d.itemNotes || {}).filter(n => String(n).trim()).length} 項商品備註</span></div><div class="row"><button data-open="${context.esc(k)}">開啟</button>${admin() ? `<button data-rename="${context.esc(k)}">改名</button>` : ''}<button data-delete="${context.esc(k)}" class="admin-only" ${admin() ? '' : 'hidden'}>刪除</button></div></div></div>`;
   };
   const requestCard = (name, r, today) => {
     const lines = requestLines(r).sort((a, b) => (b.remaining > 0) - (a.remaining > 0) || a.code.localeCompare(b.code));
@@ -51,7 +51,7 @@ export function register(context) {
     const draft = context.state.drafts[name];
     const reason = l => l.cancelled ? `取消 ${context.fmt(l.cancelled.qty)}（${context.esc(CANCEL_REASONS[l.cancelled.reason] || l.cancelled.reason)}）` : '—';
     const rows = lines.map(l => `<tr class="${l.remaining > 0 ? '' : 'pool-done'}"><td>${context.esc(l.code)}</td><td>${context.esc(l.name || '')}</td><td class="right">${context.fmt(l.qty)}</td><td>${Object.entries(l.covered).map(([c, q]) => `${context.esc(c)} ${context.fmt(q)}`).join('、') || '—'}</td><td>${reason(l)}</td><td class="right"><strong>${l.remaining > 0 ? context.fmt(l.remaining) : '✓'}</strong>${l.remaining > 0 && l.carried ? '<div class="mini muted">延到下次</div>' : ''}</td>${closing ? `<td>${l.remaining > 0 ? `<select data-close-choice="${context.esc(l.code)}" aria-label="${context.esc(l.code)} 處理方式"><option value="carry">延到下次</option>${Object.entries(CANCEL_REASONS).map(([k, v]) => `<option value="${k}">取消：${context.esc(v)}</option>`).join('')}</select>` : ''}</td>` : ''}</tr>`).join('');
-    return `<details class="panel pool-card${stale ? ' pool-stale' : ''}" data-pool-request="${context.esc(name)}"${closing || remaining > 0 ? ' open' : ''}><summary><b>${context.esc(name)}</b> <span class="tag">${remaining > 0 ? `處理中 ${open.length} 項／${context.fmt(remaining)} 箱` : '已完成'}</span>${r.closedAt && remaining > 0 ? ' <span class="tag">已結案 · 有延後品項</span>' : ''}${stale ? ` <span class="tag pool-stale-tag">已 ${age} 天</span>` : ''} <span class="muted">已提交 ${dmy(brisbaneDay(r.submittedAt))}${r.submittedBy ? ' · ' + context.esc(r.submittedBy) : ''}</span></summary>${staleOrders.length ? `<div class="pool-warn">客訂表還有 ${staleOrders.length} 筆寫著 ${context.esc(name)}，但這些品項已轉入 PI。請把客訂更新成正式櫃號：${context.esc([...new Set(staleOrders.map(o => o.code))].join('、'))}</div>` : ''}<div class="pool-table-wrap"><table class="pool-table"><thead><tr><th>品號</th><th>商品</th><th class="right">業務單</th><th>已轉 PI</th><th>已取消</th><th class="right">處理中</th>${closing ? '<th>結案處理</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div><div class="row pool-actions">${draft ? `<button data-open="${context.esc(name)}">開啟業務單</button>` : ''}${admin() && live() && open.length && !closing ? `<button data-pool-close="${context.esc(name)}">結案…</button>` : ''}${closing ? `<button class="primary" data-pool-close-confirm="${context.esc(name)}">確認結案</button><button data-pool-close-cancel>取消</button><span class="mini muted">「延到下次」會留在處理中，下次訂貨繼續扣；取消的品項不再計算。</span>` : ''}</div></details>`;
+    return `<details class="panel pool-card${stale ? ' pool-stale' : ''}" data-pool-request="${context.esc(name)}"${closing || remaining > 0 ? ' open' : ''}><summary><b>${context.esc(name)}</b> <span class="tag">${remaining > 0 ? `處理中 ${open.length} 項／${context.fmt(remaining)} 箱` : '已完成'}</span>${r.closedAt && remaining > 0 ? ' <span class="tag">已結案 · 有延後品項</span>' : ''}${stale ? ` <span class="tag pool-stale-tag">已 ${age} 天</span>` : ''} <span class="muted">已提交 ${dmy(brisbaneDay(r.submittedAt))}${r.submittedBy ? ' · ' + context.esc(r.submittedBy) : ''}</span></summary>${staleOrders.length ? `<div class="pool-warn">客訂表還有 ${staleOrders.length} 筆寫著 ${context.esc(name)}，但這些品項已轉入 PI。請把客訂更新成正式櫃號：${context.esc([...new Set(staleOrders.map(o => o.code))].join('、'))}</div>` : ''}<div class="pool-table-wrap"><table class="pool-table"><thead><tr><th>品號</th><th>商品</th><th class="right">業務單</th><th>已轉 PI</th><th>已取消</th><th class="right">處理中</th>${closing ? '<th>結案處理</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div><div class="row pool-actions">${draft ? `<button data-open="${context.esc(name)}">開啟業務單</button>` : ''}${draft && admin() && live() ? `<button data-rename="${context.esc(name)}">改名</button>` : ''}${admin() && live() && open.length && !closing ? `<button data-pool-close="${context.esc(name)}">結案…</button>` : ''}${closing ? `<button class="primary" data-pool-close-confirm="${context.esc(name)}">確認結案</button><button data-pool-close-cancel>取消</button><span class="mini muted">「延到下次」會留在處理中，下次訂貨繼續扣；取消的品項不再計算。</span>` : ''}</div></details>`;
   };
   const piCard = p => {
     const qty = (p.rows || []).reduce((n, r) => n + (Number(r.qty) || 0), 0);
@@ -88,6 +88,36 @@ export function register(context) {
   };
 }
 export function initialize(context) {
+  const live = () => context.trackerFeed?.mode === 'live';
+  // Move every local trace of a work order from one name to another.
+  const moveLocal = (from, to) => {
+    if (context.state.drafts[from]) context.state.drafts[to] = context.state.drafts[from];
+    delete context.state.drafts[from];
+    for (const map of [context.saveFingerprints, context.orderBaselines, context.orderConflicts]) if (map?.has(from)) { map.set(to, map.get(from)); map.delete(from); }
+    context.orderPending?.delete(from);
+    if (context.dirtyDrafts.has(from)) { context.dirtyDrafts.delete(from); context.dirtyDrafts.add(to); }
+    if (context.localRecovery.works?.[from]) { context.localRecovery.works[to] = context.localRecovery.works[from]; delete context.localRecovery.works[from]; }
+    context.flushRecovery();
+    context.storeLocal();
+    context.updateWorkSelect();
+    if (context.currentKey() === from) context.loadWork(to); else context.renderAll();
+  };
+  const rename = from => {
+    if (context.plannerRole !== 'admin') return;
+    const input = prompt(`把工作單 ${from} 改成什麼名稱？\n（品項、留言、客訂 Final 和處理中紀錄都會一起搬過去）`, from);
+    if (input === null) return;
+    const to = String(input).trim().toUpperCase();
+    const fail = msg => { view.status = '未改名：' + msg; view.statusKind = 'bad'; context.renderPurchaseOverview(); };
+    if (!to || to.startsWith('__') || to.length > 80 || /[.\/\[\]*`~]/.test(to)) return fail('名稱不能空白、不能以 __ 開頭，也不能含 . / [ ] * ` ~');
+    if (to === from) return;
+    if (context.state.drafts[to] || context.deferredDrafts[to] || context.purchasePool?.requests?.[to]) return fail(`${to} 已經有工作單，請換一個名稱`);
+    const shared = !!context.deferredDrafts[from];
+    if (!shared) { moveLocal(from, to); view.status = `已把本機草稿 ${from} 改名為 ${to}。`; view.statusKind = 'ok'; context.renderPurchaseOverview(); return; }
+    if (!live()) return fail('已提交的工作單只能在 LIVE 模式改名');
+    if (context.dirtyDrafts.has(from)) return fail(`${from} 有本機還沒提交的修改，請先開啟並提交，再改名`);
+    view.rename = {from, to};
+    send('rename', {from, to});
+  };
   const send = (action, payload) => {
     const requestId = crypto.randomUUID();
     view.pendingRequest = requestId;
@@ -97,8 +127,9 @@ export function initialize(context) {
   };
   context.$('viewSubmitted')?.addEventListener('click', () => { view.tab = 'drafts'; view.closing = ''; context.renderPurchaseOverview(); });
   context.$('containerCards').addEventListener('click', e => {
-    const t = e.target.closest('[data-ov-tab],[data-ov-all],[data-pool-close],[data-pool-close-cancel],[data-pool-close-confirm],[data-pool-add]');
+    const t = e.target.closest('[data-ov-tab],[data-ov-all],[data-pool-close],[data-pool-close-cancel],[data-pool-close-confirm],[data-pool-add],[data-rename]');
     if (!t) return;
+    if (t.dataset.rename) return rename(t.dataset.rename);
     if (t.dataset.ovTab) { view.tab = t.dataset.ovTab; view.closing = ''; view.status = ''; }
     else if (t.hasAttribute('data-ov-all')) view.allArrived = true;
     else if (t.dataset.poolClose) view.closing = t.dataset.poolClose;
@@ -119,7 +150,13 @@ export function initialize(context) {
   context.events.onMessage(e => {
     if (e.source !== window.parent || e.data?.type !== 'KAISI_POOL_RESULT' || e.data.requestId !== view.pendingRequest) return;
     view.pendingRequest = '';
-    if (e.data.ok) { view.status = e.data.action === 'close' ? '已結案。' : '已加入處理中。'; view.statusKind = 'ok'; view.closing = ''; }
+    if (e.data.ok && e.data.action === 'rename' && view.rename) {
+      const {from, to} = view.rename;
+      view.rename = null;
+      if (context.deferredDrafts[from]) { context.deferredDrafts[to] = context.deferredDrafts[from]; delete context.deferredDrafts[from]; }
+      moveLocal(from, to);
+      view.status = `已把 ${from} 改名為 ${to}。客訂表上寫 ${from} 的單，記得一起改成 ${to}。`; view.statusKind = 'ok';
+    } else if (e.data.ok) { view.status = e.data.action === 'close' ? '已結案。' : '已加入處理中。'; view.statusKind = 'ok'; view.closing = ''; }
     else { view.status = '未完成：' + (e.data.error || '請稍後再試'); view.statusKind = 'bad'; }
     if (!context.$('containers').classList.contains('hidden')) context.renderPurchaseOverview();
   });

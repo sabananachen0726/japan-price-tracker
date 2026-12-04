@@ -76,4 +76,29 @@ module.exports=({test,reportFile})=>{
   await s.page.locator('#confirmDataDeletion').click();await s.page.locator('#dataDeletionDialog').waitFor({state:'detached'});
   assert.equal(await s.page.evaluate(()=>window.__store['app_data/order_planner_v1'].pool.requests.JXX26B0301),undefined);
  });
+ test('POOL-08','採購單總覽','Admin 可替已提交工作單改名：品項、留言、處理中一起搬，舊名消失',async s=>{
+  const {frame,handle}=await submit(s,'JXX26B0301',10);
+  await s.page.evaluate(()=>{const d=window.__store['app_data/order_planner_v1'].drafts.JXX26B0301;d.notes=[{id:'n1',text:'先問價',by:'audit@example.com',at:'2026-12-01T00:00:00Z'}];for(const cb of window.__listeners['app_data/order_planner_v1']||[])cb({exists:()=>true,data:()=>structuredClone(window.__store['app_data/order_planner_v1'])})});
+  await frame.locator('[data-tab="containers"]').click();
+  await frame.locator('[data-rename="JXX26B0301"]').first().click();
+  await s.page.waitForFunction(()=>!!window.__store['app_data/order_planner_v1'].drafts.JSR26B0301);
+  const store=await s.page.evaluate(()=>window.__store['app_data/order_planner_v1']);
+  assert.equal(store.drafts.JXX26B0301,undefined);
+  assert.equal(store.drafts.JSR26B0301.rows.ACE005,10);
+  assert.equal(store.drafts.JSR26B0301.notes[0].text,'先問價');
+  assert.equal(store.pool.requests.JXX26B0301,undefined);
+  assert.equal(store.pool.requests.JSR26B0301.name,'JSR26B0301');
+  assert.equal(store.pool.requests.JSR26B0301.lines.ACE005.qty,10);
+  await frame.locator('.pool-status.ok').waitFor();
+  assert.equal(await frame.locator('#container').inputValue(),'JSR26B0301');
+  assert.equal(await handle.evaluate(()=>Object.hasOwn(state.drafts,'JXX26B0301')),false);
+ },{prompt:'jsr26b0301'});
+ test('POOL-09','採購單總覽','改名到已存在的名稱會被擋下',async s=>{
+  await submit(s,'JXX26B0301',10);const {frame}=await submit(s,'JXX26B0302',5);
+  await frame.locator('[data-tab="containers"]').click();
+  await frame.locator('[data-rename="JXX26B0301"]').first().click();
+  await frame.locator('.pool-status.bad').waitFor();
+  assert((await frame.locator('.pool-status').innerText()).includes('已經有工作單'));
+  assert(await s.page.evaluate(()=>!!window.__store['app_data/order_planner_v1'].drafts.JXX26B0301));
+ },{prompt:'JXX26B0302'});
 };
