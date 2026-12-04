@@ -5,6 +5,9 @@ import {splitContainerCustomerOrders} from '../../shared/customer-demand.js';
 export const definition = {
   "id": "planning-view",
   "owns": [{
+    "name": "sellableCell",
+    "kind": "function"
+  }, {
     "name": "projectedCell",
     "kind": "function"
   }, {
@@ -15,11 +18,16 @@ export const definition = {
     "kind": "function"
   }],
   "imports": ["itemOrigin", "customerSourceReady", "salesSummary", "trackerFeed", "refreshQuantityComparison", "refreshOrderSync", "currentPiQuantities", "$", "calc", "closeColumnFilter", "closePhotoPreview", "closePiTip", "dayDiff", "draft", "esc", "fmt", "factorInfo", "getItems", "monthlyCell", "passesColumnFilters", "photo", "plannerRole", "renderSalesHeads", "renderSortMarks", "projectedCell", "salesMonthCells", "shelfLife", "sortRows", "state", "today", "updateTableHeader"],
-  "writes": ["projectedCell", "renderPlan", "updateDraftTotal"]
+  "writes": ["sellableCell", "projectedCell", "renderPlan", "updateDraftTotal"]
 };
 export function register(context) {
   context.projectedCell = function projectedCell(item, c = context.calc(item)) {
     return c.projected === null ? '<span class="missing-data">資料不足，無法計算</span>' : '<strong>' + context.fmt(c.projected) + '</strong>' + (c.excess > 0 ? '<span class="over-limit">超過上限 ' + context.fmt(c.excess) + '</span>' : '');
+  };
+  context.sellableCell = function sellableCell(item, c = context.calc(item)) {
+    const w = c.sellOut;
+    const warn = !w ? '' : w.noSales ? '<div class="sellout-warn" title="月銷為 0，訂了也賣不掉">⚠ 沒有月銷，賣不完</div>' : `<div class="sellout-warn" title="庫存＋在途＋本櫃共約 ${w.need.toFixed(1)} 個月才賣完；這批到倉後保存期限 ${w.shelf} 個月，從今天算最多 ${w.limit.toFixed(1)} 個月">⚠ 保存期限內賣不完，約多 ${context.fmt(w.extra)} 箱</div>`;
+    return (c.sellableMonths === null ? '—' : c.sellableMonths.toFixed(1) + ' 月') + warn;
   };
   context.renderPlan = function renderPlan(preserveInputs = false) {
     const reviewing = context.$('filter').value === 'written';
@@ -93,19 +101,20 @@ export function register(context) {
   const pending = i.pending ? (i.ambiguous ? '條碼有多個品號，請確認配對' : (i.temporary ? '暫填資料 · 等待主檔' : '待補主檔')) : '';
   const note = arrival && pending === '待補主檔' ? '' : pending && !arrival && pending === '待補主檔' ? '新品／待補主檔' : pending;
   return arrival || note ? `<div class="mini">${arrival}${arrival && note ? ' ' : ''}${context.esc(note)}</div>` : ''; })()}${i.pending && context.plannerRole === 'admin' ? `<button type="button" data-temp-pi="${context.esc(i.barcode)}">暫填名稱／圖片</button>` : ''}${i.ambiguous && context.plannerRole === 'admin' ? `<button type="button" data-match-pi="${context.esc(i.barcode)}">選擇對應商品</button>` : ''}${i.availability !== 'active' ? '<span class="tag">Inactive · 本櫃 PI 保留</span>' : ''}${context.plannerRole !== 'viewer' && i.availability === 'active' && !i.pending ? `<button type="button" class="inactive-action" data-inactive="${context.esc(i.code)}" title="在所有訂貨工作單中隱藏此商品；可在資料管理恢復">設為 Inactive</button>` : ''}</div></div></td>
+ <td class="sellable-months" data-sellable="${context.esc(i.code)}">${context.sellableCell(i, c)}</td>
+ <td class="projected-stock" data-projected="${context.esc(i.code)}">${context.projectedCell(i, c)}</td>
  <td>${i.stock == null ? '<span class="cell-missing">未取得</span>' : `<strong>${context.fmt(i.stock)}</strong>`}</td>
  <td class="purchase-unit"><div class="unit-value">${context.esc(context.factorInfo(i).raw || '未匯入')}</div><div class="unit-note">${context.plannerRole === 'viewer' ? d.itemNotes?.[i.code] ? `<div class="item-note-readonly">備註：${context.esc(d.itemNotes[i.code])}</div>` : '' : `<input class="item-note-inline" type="text" data-item-note="${context.esc(i.code)}" maxlength="250" value="${context.esc(d.itemNotes?.[i.code] || '')}" aria-label="${context.esc(i.code)} 本櫃備註" placeholder="單品備註" autocomplete="off" title="留缺貨、採購重點等備註給 Admin">`}</div></td>
  <td><strong>${context.fmt(c.stock)}</strong></td>
- <td class="sellable-months">${c.sellableMonths === null ? '—' : c.sellableMonths.toFixed(1) + ' 月'}</td>
- <td>${context.monthlyCell(i)}</td>
  <td>${c.available !== null && (c.pi.sum !== 0 || c.ord.total !== 0) ? `<button type="button" class="pi-link" data-pi="${context.esc(i.code)}" aria-label="滑鼠移入或聚焦查看在途 PI 和客訂明細" aria-describedby="piHoverTip" title="">${context.fmt(c.available)} 箱</button>` : c.available === null ? '<span class="cell-missing">待更新</span>' : '—'}</td>
  <td><input class="shelf-field" type="number" min="1" max="120" step="1" data-shelf="${context.esc(i.code)}" value="${context.shelfLife(i) ?? ''}" placeholder="未設" aria-label="${context.esc(i.code)} 固定保存期限（月）" ${context.plannerRole === 'viewer' || context.shelfLife(i) !== null ? 'disabled' : ''}></td>
+ <td>${context.monthlyCell(i)}</td>
  ${context.salesMonthCells(i)}
  <td><input class="maxStock-field" type="number" min="0" step="1" data-max-stock="${context.esc(i.code)}" value="${c.maxStock ?? ''}" placeholder="未設" aria-label="${context.esc(i.code)} 最高庫存" ${context.plannerRole === 'viewer' ? 'disabled' : ''}></td>
  <td>${c.suggest === null ? '<span class="missing-data" title="資料不足，無法計算建議量">資料不足</span>' : `<strong>${context.fmt(c.suggest)}</strong>`}${c.issues.length ? `<div><button class="mini explain-btn" data-explain="${context.esc(i.code)}" title="查看計算原因">說明</button></div>` : ''}</td>
  <td class="planner-customer">${customerCell(i.code, chosen)}</td>
- <td><div class="qty-picker"><input type="number" min="0" step="1" ${protection && context.plannerRole !== "admin" ? `max="${chosen}"` : ""} value="${chosen}" ${!i.piItem && (i.code.startsWith('__') || i.kind === 'unknown') || protection && context.plannerRole !== 'admin' && !chosen ? 'disabled' : ''} data-qty="${context.esc(i.code)}" aria-label="${context.esc(i.code)} 訂貨量"><button data-use="${context.esc(i.code)}" type="button" title="填入建議箱數" ${c.suggest == null || protection ? 'disabled' : ''}>採用</button></div><small class="qty-comparison" data-qty-comparison="${context.esc(i.code)}" hidden></small>${customer.get(i.code)?.final.boxes ? `<small class="qty-total" data-qty-total="${context.esc(i.code)}" data-final="${customer.get(i.code).final.boxes}">合計提交 ${context.fmt(chosen + customer.get(i.code).final.boxes)} 箱<br><span>本櫃 ${context.fmt(chosen)}＋Final ${context.fmt(customer.get(i.code).final.boxes)}</span></small>` : ''}</td>
- <td class="projected-stock" data-projected="${context.esc(i.code)}">${context.projectedCell(i, c)}</td></tr>`).join('') || '<tr><td colspan="19" class="empty">沒有符合的商品</td></tr>';
+ <td><div class="qty-picker"><input type="number" min="0" step="1" ${protection && context.plannerRole !== "admin" ? `max="${chosen}"` : ""} value="${chosen}" ${!i.piItem && (i.code.startsWith('__') && !i.piOnly || i.kind === 'unknown') || protection && context.plannerRole !== 'admin' && !chosen ? 'disabled' : ''} data-qty="${context.esc(i.code)}" aria-label="${context.esc(i.code)} 訂貨量"><button data-use="${context.esc(i.code)}" type="button" title="填入建議箱數" ${c.suggest == null || protection ? 'disabled' : ''}>採用</button></div><small class="qty-comparison" data-qty-comparison="${context.esc(i.code)}" hidden></small>${customer.get(i.code)?.final.boxes ? `<small class="qty-total" data-qty-total="${context.esc(i.code)}" data-final="${customer.get(i.code).final.boxes}">合計提交 ${context.fmt(chosen + customer.get(i.code).final.boxes)} 箱<br><span>本櫃 ${context.fmt(chosen)}＋Final ${context.fmt(customer.get(i.code).final.boxes)}</span></small>` : ''}</td>
+</tr>`).join('') || '<tr><td colspan="19" class="empty">沒有符合的商品</td></tr>';
     const body = context.$('productRows');
     if (preserveInputs) {
       // Blur from the code field may be focusing an existing quantity input.
@@ -145,6 +154,11 @@ export function register(context) {
       if (changedCode && el.dataset.projected !== changedCode) return;
       const item = items.get(el.dataset.projected);
       if (item) el.innerHTML = context.projectedCell(item);
+    });
+    context.$('productRows').querySelectorAll('[data-sellable]').forEach(el => {
+      if (changedCode && el.dataset.sellable !== changedCode) return;
+      const item = items.get(el.dataset.sellable);
+      if (item) el.innerHTML = context.sellableCell(item);
     });
   };
 }

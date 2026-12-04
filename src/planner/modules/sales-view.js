@@ -51,7 +51,7 @@ export function register(context) {
     const row = context.$('plan').querySelector('.product-table thead tr');
     row.querySelectorAll('.sales-month').forEach(el => el.remove());
     const months = context.salesSummary?.months || context.SalesCore.range(context.today());
-    const anchor = row.querySelector('[data-column="shelf"]');
+    const anchor = row.querySelector('[data-column="monthly"]');
     let previous = anchor;
     for (const m of months.slice(-4)) {
       const th = document.createElement('th');

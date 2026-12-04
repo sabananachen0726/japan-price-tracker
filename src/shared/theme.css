@@ -445,3 +445,8 @@ body[data-import-view="auto"] #hub-auto{display:block}
 .tag.src-new,.new-arrival-tag{background:#e7f4ea!important;color:#1f6b35!important}
 .new-arrival-tag{display:inline-block;border-radius:6px;padding:1px 6px;margin-top:3px;font-weight:600}
 .hub-pi-list{margin:6px 0 0;padding-left:18px;font-size:13px}
+.sellout-warn{margin-top:4px;padding:3px 6px;border-radius:6px;background:#fbe9e5;color:#9b2c1a;font-size:12px;font-weight:700;line-height:1.35}
+html body #plan .product-table th[data-column=sellable]{width:128px!important}
+html body #plan.sales-expanded .product-table th[data-column=sellable]{width:8%!important}
+#plan .product-table td.sellable-months{white-space:normal!important;overflow-wrap:anywhere}
+.sellout-warn{white-space:normal}

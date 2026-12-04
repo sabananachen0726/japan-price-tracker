@@ -52,7 +52,9 @@ export function register(context) {
       const final = Object.values(stores).reduce((n, q) => n + (Number(q) || 0), 0);
       return {item, own, final, total: own + final, stores};
     })
-    .filter(l => l.own > 0 || l.final > 0 || String(d.itemNotes?.[l.item] || '').trim());
+    .filter(l => l.own > 0 || l.final > 0 || String(d.itemNotes?.[l.item] || '').trim())
+    // Exports list items by Item Code; products still waiting for one (__JAN_…) go last.
+    .sort((x, y) => (x.item.startsWith('__') - y.item.startsWith('__')) || x.item.localeCompare(y.item, 'en', {numeric: true}));
   context.renderSharedOrderDrafts = function renderSharedOrderDrafts() {
     const host = document.getElementById('sharedOrderList'),
       badge = document.getElementById('sharedOrderStatus');

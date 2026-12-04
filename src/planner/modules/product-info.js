@@ -64,7 +64,7 @@ export function initialize(context){
         const days=p&&p.inWindow<p.days?`（${p.inWindow}/${p.days} 天）`:'';
         return `<tr><td>${esc(month)}</td><td>${covered&&factor?moneyFree(net/factor):'—'}</td><td>${covered&&factor?moneyFree(clearance/factor):'—'}</td><td>${!covered?'無資料':m.row?.gross[i]>0?'是'+days:'否'}</td></tr>`;
       }).join('')}</tbody></table>`:'<p>尚無每月銷售明細。</p>'}
-      <p>尚可賣（含在途）：${c.sellableMonths===null?'—（月銷或庫存／在途資料不足）':`（庫存 ${moneyFree(c.stock)} 箱＋在途可用 ${moneyFree(c.available)} 箱）÷ ${moneyFree(c.monthly)} 箱／月＝<strong>${c.sellableMonths.toFixed(1)} 月</strong>`}</p>
+      <p>尚可賣（含在途＋本櫃）：${c.sellableMonths===null?'—（月銷或庫存／在途資料不足）':`（庫存 ${moneyFree(c.stock)} 箱＋在途可用 ${moneyFree(c.available)} 箱＋本櫃 ${moneyFree(c.selected)} 箱）÷ ${moneyFree(c.monthly)} 箱／月＝<strong>${c.sellableMonths.toFixed(1)} 月</strong>`}</p>
       ${notices.map(n=>`<p class="info-note">${esc(n)}</p>`).join('')}
       ${context.plannerRole!=='viewer'&&!item.pending?`<button type="button" data-spec-open>規格回報</button>`:''}`;
     panel.hidden=false;place();

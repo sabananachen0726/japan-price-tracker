@@ -18,13 +18,23 @@ export const definition = {
     "name": "getItems",
     "kind": "function"
   }],
-  "imports": ["$", "customerSourceReady", "dayDiff", "draft", "factor", "incoming", "norm", "orderNeed", "round", "state", "today", "trackerFeed", "val"],
+  "imports": ["shelfLife", "$", "customerSourceReady", "dayDiff", "draft", "factor", "incoming", "norm", "orderNeed", "round", "state", "today", "trackerFeed", "val"],
   "writes": ["currentPiQuantities", "calc", "currentKey", "draft", "getItems"]
 };
 export function register(context) {
   const lookupPiQuantities = createPiQuantityLookup();
   context.currentPiQuantities = function currentPiQuantities() {
     return lookupPiQuantities(Array.isArray(context.trackerFeed?.pis) ? context.trackerFeed.pis : context.state.pis || [], context.currentKey());
+  };
+  // 賣不完: with this order, stock + in transit + order lasts longer than the new batch keeps
+  // (months until it arrives + its shelf life), judged by the monthly sales.
+  const sellOutWarning = ({valid, monthly, stock, available, selected, months, shelf}) => {
+    if (!valid || !(selected > 0) || available === null) return null;
+    const total = Math.max(0, stock + available + selected);
+    if (monthly <= 0) return {noSales: true, total};
+    if (shelf === null) return null;
+    const need = total / monthly, limit = months + shelf;
+    return need > limit + 1e-9 ? {need, limit, extra: Math.ceil(total - monthly * limit - 1e-9), shelf} : null;
   };
   context.calc = function calc(item) {
     let f = context.factor(item),
@@ -53,7 +63,10 @@ export function register(context) {
       f,
       stock,
       monthly,
-      sellableMonths: valid && monthly > 0 && available !== null ? Math.max(0, stock + available) / monthly : null,
+      // 尚可賣 counts what is in stock, in transit and this container's quantity.
+      sellableMonths: valid && monthly > 0 && available !== null ? Math.max(0, stock + available + selected) / monthly : null,
+      selected,
+      sellOut: sellOutWarning({valid, monthly, stock, available, selected, months, shelf: context.shelfLife(item)}),
       maxStock: limit,
       baseUnits, projected, excess: projected !== null && limit !== null ? Math.max(0, context.round(projected - limit)) : 0,
       months,

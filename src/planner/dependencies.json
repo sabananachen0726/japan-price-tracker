@@ -250,6 +250,7 @@
         "getItems"
       ],
       "imports": [
+        "shelfLife",
         "$",
         "customerSourceReady",
         "dayDiff",
@@ -308,6 +309,7 @@
       "id": "planning-view",
       "file": "modules/planning-view.js",
       "owns": [
+        "sellableCell",
         "projectedCell",
         "renderPlan",
         "updateDraftTotal"
@@ -346,6 +348,7 @@
         "updateTableHeader"
       ],
       "writes": [
+        "sellableCell",
         "projectedCell",
         "renderPlan",
         "updateDraftTotal"

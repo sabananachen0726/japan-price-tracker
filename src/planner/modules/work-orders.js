@@ -25,6 +25,8 @@ export const definition = {
   "imports": ["renderProductHub", "renderPurchaseOverview", "renderInventorySync", "getItems", "currentPiQuantities", "$", "allPis", "autosaveLabel", "calc", "compareContainerIds", "currentKey", "customerSourceReady", "deferredDrafts", "dirtyDrafts", "draft", "draftFingerprint", "esc", "flushRecovery", "fmt", "persist", "plannerRole", "refreshRetryStatus", "renderCatalogSources", "renderManagement", "renderNotes", "renderPending", "renderPlan", "renderSourceReview", "saveFingerprints", "stageLocalDraft", "state", "trackedItem", "trackerFeed", "orderBaselines", "orderConflicts", "orderPending", "orderSyncReady", "refreshOrderSync", "rememberOrderBase"],
   "writes": ["csvCell", "download", "exportCsv", "renderAll", "renderContainers", "saveDraft"]
 };
+// Exports list items by Item Code; products still waiting for one (__JAN_…) go last.
+const byItemCode = (a, b) => (String(a).startsWith('__') - String(b).startsWith('__')) || String(a).localeCompare(String(b), 'en', {numeric: true});
 export function register(context) {
   // 採購單總覽: drafts, 處理中, PIs in transit and arrived (purchase-overview.js).
   context.renderContainers = function renderContainers() {
@@ -55,7 +57,7 @@ export function register(context) {
     let rows = [...new Set([...Object.keys(d.rows || {}), ...Object.keys(final)])].map(code => [code, +d.rows?.[code] || 0, finalOf(code)]).filter(([, own, add]) => own + add > 0).map(([code, own, add]) => {
       let i = context.state.items.find(x => x.code === code);
       return [code, i && context.trackedItem(i)?.barcode || i?.barcode || '', own + add, key, own, add];
-    });
+    }).sort((a, b) => byItemCode(a[0], b[0]));
     if (!rows.length) {
       alert('請先輸入訂貨量');
       return;
