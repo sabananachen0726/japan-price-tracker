@@ -76,8 +76,11 @@ export function register(context) {
       return false;
     }
     context.rememberOrderBase(workCode);
-    if (Object.entries(context.draft().rows || {}).some(([code, q]) => q > 0 && !Object.hasOwn(context.currentPiQuantities(),code) && (code.startsWith('__') || !context.state.items.some(i => i.code === code && i.kind !== 'unknown')))) {
-      alert('本櫃有品號或貨別尚未確認的商品，請先補資料');
+    // Every ordered product must be known with a kind; a PI new product still waiting for an
+    // Item Code (__JAN_…) is fine — it is identified by its barcode until the master has it.
+    const unclear = Object.entries(context.draft().rows || {}).filter(([code, q]) => q > 0 && !Object.hasOwn(context.currentPiQuantities(), code) && !context.state.items.some(i => i.code === code && i.kind !== 'unknown' && (!code.startsWith('__') || i.piOnly))).map(([code]) => code.startsWith('__JAN_') ? code.slice(6) : code);
+    if (unclear.length) {
+      alert(`本櫃有 ${unclear.length} 項商品的品號或貨別尚未確認，請先到商品管理補資料，或把數量改成 0：\n${unclear.slice(0, 10).join('、')}${unclear.length > 10 ? ' …' : ''}`);
       return false;
     }
     let key = context.currentKey();

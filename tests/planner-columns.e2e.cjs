@@ -34,5 +34,8 @@ module.exports=({test,reportFile})=>{
   assert.equal(await q.isDisabled(),false);
   await q.fill('3');await q.dispatchEvent('input');
   assert.equal(await handle.evaluate(()=>draft().rows['__JAN_4571365752980']),3);
+  await frame.locator('#savePlan').click();
+  await s.page.waitForFunction(()=>window.__store['app_data/order_planner_v1']?.drafts?.JXX27B0301F?.rows?.['__JAN_4571365752980']===3);
+  assert(!s.dialogs.some(d=>d.includes('尚未確認')),s.dialogs.join('|'));
  });
 };
