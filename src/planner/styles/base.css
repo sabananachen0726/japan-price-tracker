@@ -453,3 +453,25 @@ button.primary,.preset-button{background:#2c4a7c;border-color:#2c4a7c;color:whit
 @media(max-width:1180px){
  #plan .product-scroll table.product-table.mobile-record-table>tbody>tr:not(.mobile-expanded)>td.planner-customer[data-mobile-col=customer]{display:flex!important}
 }
+/* V4.30: compact work-order header so the product table shows without scrolling. */
+.workspace-setup{padding-top:12px!important;padding-bottom:10px!important}
+.workspace-heading{margin-bottom:8px!important}
+.workspace-heading h2{font-size:20px}
+.workspace-subtitle{display:none}
+.workspace-fields{grid-template-columns:minmax(180px,1.3fr) minmax(100px,.6fr) minmax(170px,1.1fr) minmax(150px,.9fr) minmax(105px,.6fr) auto auto!important;gap:10px!important}
+.workspace-fields input,.workspace-fields select{height:38px!important;padding:6px 9px!important}
+.workspace-fields .label{margin-bottom:3px!important}
+.workspace-fields .work-delete,.workspace-fields .preset-button{height:38px!important}
+#plan .workspace-setup .feed{margin:4px 0!important;padding:2px 0!important;font-size:12px!important}
+#orderVersionStatus:empty{display:none}
+#plan .work-notes:not([open]){display:inline-flex;border:1px solid #e6dbc8!important;border-radius:999px!important;padding:3px 12px!important;margin-top:4px!important;background:#fff!important}
+#plan .work-notes:not([open]) summary{font-size:13px}
+.work-more{position:relative}
+.work-more>summary{cursor:pointer;list-style:none;font-size:12px;padding:3px 9px;border:1px solid #e6dbc8;border-radius:999px;background:#fff;color:#5d554b}
+.work-more>summary::-webkit-details-marker{display:none}
+.work-more-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:30;background:#fff;border:1px solid #e6dbc8;border-radius:10px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);white-space:nowrap}
+@media(max-width:1250px){.workspace-fields{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media(max-width:700px){.workspace-fields{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+html body #plan #noteSection:not([open]){display:inline-flex!important;padding:4px 12px!important;border-left-width:3px!important;margin-top:4px!important}
+html body #plan #noteSection:not([open]) summary{font-size:13px!important}
+#plan .product-table th[data-column=myob] .sort-head{word-break:keep-all;overflow-wrap:normal}

@@ -1,6 +1,6 @@
 <section id="plan">
 <div class="panel workspace-setup">
-  <div class="workspace-heading"><div><h2>採購工作單</h2><div class="workspace-subtitle">Admin 可以先設定工作單，Editor 選取後直接填寫商品與箱數；不會自動建立正式貨櫃。</div></div><div class="workspace-status"><span id="catalogSync" class="catalog-status" role="status">等待共享資料</span><span id="sourceBadge" class="tag"></span><strong id="draftTotal" class="tag tally">目前 0 款 · 0 箱</strong></div></div>
+  <div class="workspace-heading"><div><h2>採購工作單</h2><div class="workspace-subtitle">Admin 可以先設定工作單，Editor 選取後直接填寫商品與箱數；不會自動建立正式貨櫃。</div></div><div class="workspace-status"><details class="work-more"><summary title="更多">⋯ 更多</summary><div class="work-more-menu"><button id="exportOrderRecovery" class="mini" type="button">下載本機草稿備份（含衝突處理前版本）</button></div></details><span id="catalogSync" class="catalog-status" role="status">等待共享資料</span><span id="sourceBadge" class="tag"></span><strong id="draftTotal" class="tag tally">目前 0 款 · 0 箱</strong></div></div>
   <div class="workspace-fields">
     <label class="control assignment-picker"><span class="label">選擇已安排的工作單</span><select id="workSelect"><option value="">自行輸入／新工作單</option></select></label>
     <label class="control"><span class="label">貨別</span><select id="kind"><option value="dry">乾貨</option><option value="frozen">冷凍</option><option value="unknown">待分類</option></select></label>
@@ -12,7 +12,6 @@
   </div>
   <div id="orderVersionStatus" class="mini muted" aria-live="polite"></div>
   <div id="orderConflictBanner" class="order-conflict-banner" role="alert" hidden><strong>工作單版本需要確認</strong><p id="orderConflictText"></p><button id="reviewOrderConflict" type="button">比較並處理</button></div>
-  <button id="exportOrderRecovery" class="mini" type="button">下載本機草稿備份（含衝突處理前版本）</button>
 
   <div class="feed" id="timeline"></div>
   <p id="piQuantitySource" class="notice" hidden></p>

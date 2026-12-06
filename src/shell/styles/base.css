@@ -134,3 +134,8 @@ body[data-import-view="manage"] #hub-manage{display:block}.data-manager-types{di
 .linked-quote-card{border-color:#c9b8ec}
 .linked-quote-heading{background:#eee6ff;color:#65488a;padding:.6rem 1rem;font-weight:700;border-radius:inherit}
 .linked-quote-product + .linked-quote-product{border-top:2px solid #e6dbc8}
+
+/* V4.30: customer source on one line */
+#customerSourcePanel{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding-top:6px!important;padding-bottom:6px!important}
+#customerSourcePanel>#customerSourceLogin{margin-top:0!important}
+#customerSourcePanel #customerSourceEmail{max-width:210px!important}#customerSourcePanel #customerSourcePassword{max-width:160px!important}
