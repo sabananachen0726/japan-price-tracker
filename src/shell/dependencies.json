@@ -201,6 +201,7 @@
       "file": "modules/frame-commands.js",
       "owns": [],
       "imports": [
+        "exportProposalExcel",
         "rebuildItemToBarcode",
         "chooseImportView",
         "chooseProductView412",

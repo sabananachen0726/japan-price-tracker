@@ -37,10 +37,26 @@ export function register(context) {
     }
     return out;
   };
+  // Lines of a submitted work order: own boxes plus Final customer boxes, by Item Code.
+  const submittedLines = d => [...new Set([...Object.keys(d.rows || {}), ...Object.keys(d.itemNotes || {}), ...Object.keys(d.customerFinal || {})])]
+    .map(code => {
+      const own = Number(d.rows?.[code]) || 0, stores = d.customerFinal?.[code] || {};
+      const final = Object.values(stores).reduce((n, q) => n + (Number(q) || 0), 0);
+      return {code, own, final, total: own + final, stores, note: String(d.itemNotes?.[code] || '').trim()};
+    })
+    .filter(l => l.own > 0 || l.final > 0 || l.note)
+    .sort((x, y) => (x.code.startsWith('__') - y.code.startsWith('__')) || x.code.localeCompare(y.code, 'en', {numeric: true}));
   const draftCard = ([k, d]) => {
     const own = Object.values(d.rows || {}).filter(x => +x > 0);
-    const status = context.deferredDrafts[k]?.updatedAt ? (context.dirtyDrafts.has(k) ? '已提交 · 有本機未提交修改' : '已提交') : context.deferredDrafts[k]?.preparedAt ? '已安排，待提交' : '本機未提交草稿';
-    return `<div class="panel"><div class="row between"><div><b>${context.esc(k)}</b> <span class="tag">${context.esc(status)}</span> · ${context.esc(d.kind === 'frozen' ? '冷凍' : '乾貨')} · 到倉 ${context.esc(d.arrival || '未設定')}<br><span class="muted">${own.length} 款 · ${context.fmt(own.reduce((n, x) => n + (+x || 0), 0))} 箱 · ${Object.values(d.itemNotes || {}).filter(n => String(n).trim()).length} 項商品備註</span></div><div class="row"><button data-open="${context.esc(k)}">開啟</button>${admin() ? `<button data-rename="${context.esc(k)}">改名</button>` : ''}<button data-delete="${context.esc(k)}" class="admin-only" ${admin() ? '' : 'hidden'}>刪除</button></div></div></div>`;
+    const shared = context.deferredDrafts[k];
+    const status = shared?.updatedAt ? (context.dirtyDrafts.has(k) ? '已提交 · 有本機未提交修改' : '已提交') : shared?.preparedAt ? '已安排，待提交' : '本機未提交草稿';
+    let detail = '';
+    if (shared?.updatedAt) {
+      const lines = submittedLines(shared), qty = lines.reduce((n, l) => n + l.total, 0), finalQty = lines.reduce((n, l) => n + l.final, 0);
+      const nameOf = code => shared.snapshot?.[code]?.name || context.state.items.find(i => i.code === code)?.name || code;
+      detail = `<details class="ov-detail"><summary>已提交明細：${lines.length} 款／${context.fmt(qty)} 箱${finalQty ? `（含 Final ${context.fmt(finalQty)} 箱）` : ''}${lines.some(l => !l.total && l.note) ? ' · 含僅備註品項' : ''}</summary><div class="pool-table-wrap"><table class="pool-table"><thead><tr><th>Item Code</th><th>商品</th><th class="right">本櫃</th><th>Final 客訂</th><th class="right">合計</th><th>單品備註</th></tr></thead><tbody>${lines.map(l => `<tr><td>${context.esc(l.code.startsWith('__JAN_') ? '待補（' + l.code.slice(6) + '）' : l.code)}</td><td>${context.esc(nameOf(l.code))}</td><td class="right">${context.fmt(l.own)}</td><td>${l.final ? context.esc(Object.entries(l.stores).map(([s, q]) => `${s} ${q}`).join('、')) : '—'}</td><td class="right"><b>${l.total ? context.fmt(l.total) : '僅備註'}</b></td><td>${context.esc(l.note || '')}</td></tr>`).join('')}</tbody></table></div></details>`;
+    }
+    return `<div class="panel"><div class="row between"><div><b>${context.esc(k)}</b> <span class="tag">${context.esc(status)}</span> · ${context.esc(d.kind === 'frozen' ? '冷凍' : '乾貨')} · 到倉 ${context.esc(d.arrival || '未設定')}<br><span class="muted">${own.length} 款 · ${context.fmt(own.reduce((n, x) => n + (+x || 0), 0))} 箱 · ${Object.values(d.itemNotes || {}).filter(n => String(n).trim()).length} 項商品備註</span></div><div class="row"><button data-open="${context.esc(k)}">開啟</button>${admin() && shared?.updatedAt ? `<button data-export-excel="${context.esc(k)}">下載 Excel</button>` : ''}${admin() ? `<button data-rename="${context.esc(k)}">改名</button>` : ''}<button data-delete="${context.esc(k)}" class="admin-only" ${admin() ? '' : 'hidden'}>刪除</button></div></div>${detail}</div>`;
   };
   const requestCard = (name, r, today) => {
     const lines = requestLines(r).sort((a, b) => (b.remaining > 0) - (a.remaining > 0) || a.code.localeCompare(b.code));
@@ -127,8 +143,9 @@ export function initialize(context) {
   };
   context.$('viewSubmitted')?.addEventListener('click', () => { view.tab = 'drafts'; view.closing = ''; context.renderPurchaseOverview(); });
   context.$('containerCards').addEventListener('click', e => {
-    const t = e.target.closest('[data-ov-tab],[data-ov-all],[data-pool-close],[data-pool-close-cancel],[data-pool-close-confirm],[data-pool-add],[data-rename]');
+    const t = e.target.closest('[data-ov-tab],[data-ov-all],[data-pool-close],[data-pool-close-cancel],[data-pool-close-confirm],[data-pool-add],[data-rename],[data-export-excel]');
     if (!t) return;
+    if (t.dataset.exportExcel) return window.parent.postMessage({type: 'KAISI_PROPOSAL_EXPORT', code: t.dataset.exportExcel}, '*');
     if (t.dataset.rename) return rename(t.dataset.rename);
     if (t.dataset.ovTab) { view.tab = t.dataset.ovTab; view.closing = ''; view.status = ''; }
     else if (t.hasAttribute('data-ov-all')) view.allArrived = true;

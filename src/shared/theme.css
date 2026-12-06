@@ -450,3 +450,8 @@ html body #plan .product-table th[data-column=sellable]{width:128px!important}
 html body #plan.sales-expanded .product-table th[data-column=sellable]{width:8%!important}
 #plan .product-table td.sellable-months{white-space:normal!important;overflow-wrap:anywhere}
 .sellout-warn{white-space:normal}
+
+/* V4.29: wide screens use the room (3440×1440 users); the planner already goes full width. */
+@media(min-width:1800px){#protectedApp>.container{max-width:min(2600px,calc(100% - 64px))!important}}
+.ov-detail{margin-top:8px}
+.ov-detail>summary{cursor:pointer;color:var(--jp-ai,#2c4a7c);font-weight:600}

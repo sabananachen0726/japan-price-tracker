@@ -14,7 +14,7 @@ import {createProductResolver} from '../../shared/product-identity.js';
 export const definition = {
   "id": "frame-commands",
   "owns": [],
-  "imports": ["rebuildItemToBarcode", "chooseImportView", "chooseProductView412", "deleteField", "exportToCSV", "PI_REF", "QUOTES_REF", "storageState", "getDoc", "PROD_DOC_REF", "requestDataDeletion", "openDataManager","saveFirebaseData", "refreshUI", "catalogData", "savePiAndShelf", "runTransaction", "db", "CONTAINER_TRACKER_REF", "FieldPath", "ORDER_PLANNER_REF", "arrayRemove", "arrayUnion", "auth", "canPlan", "currentDataMode", "currentRole", "deleteProposal", "events", "frozenSignature", "isAdmin", "loadEmbeddedOrderPlanner", "normalizeContainerNo", "refreshCustomerSource", "routePlannerWorkspace", "safeCatalogKey", "sendContainerSnapshot", "sendPlannerSnapshot", "sendSharedOrderDrafts", "setDoc", "sharedOrderDrafts", "updateDoc", "updateFrozenHeader"],
+  "imports": ["exportProposalExcel", "rebuildItemToBarcode", "chooseImportView", "chooseProductView412", "deleteField", "exportToCSV", "PI_REF", "QUOTES_REF", "storageState", "getDoc", "PROD_DOC_REF", "requestDataDeletion", "openDataManager","saveFirebaseData", "refreshUI", "catalogData", "savePiAndShelf", "runTransaction", "db", "CONTAINER_TRACKER_REF", "FieldPath", "ORDER_PLANNER_REF", "arrayRemove", "arrayUnion", "auth", "canPlan", "currentDataMode", "currentRole", "deleteProposal", "events", "frozenSignature", "isAdmin", "loadEmbeddedOrderPlanner", "normalizeContainerNo", "refreshCustomerSource", "routePlannerWorkspace", "safeCatalogKey", "sendContainerSnapshot", "sendPlannerSnapshot", "sendSharedOrderDrafts", "setDoc", "sharedOrderDrafts", "updateDoc", "updateFrozenHeader"],
   "writes": ["frozenSignature"]
 };
 export function register(context) {}
@@ -63,6 +63,11 @@ export function initialize(context) {
       if(!exists || !createProductResolver(window.appData)({barcode}).pending)return;
       const mode=context.currentDataMode;
       editTemporaryProduct({barcode,value:withTemporaryImages(window.appData,mode).piTemporaryProducts?.[barcode],save:next=>saveTemporary(barcode,mode,next)});
+      return;
+    }
+    // 採購單總覽 → 下載 Excel uses the same supplier proposal export (Admin only).
+    if (e.source === plannerWindow && e.data?.type === 'KAISI_PROPOSAL_EXPORT') {
+      if (context.isAdmin() && context.sharedOrderDrafts?.[e.data.code]) context.exportProposalExcel(e.data.code);
       return;
     }
     // 商品詳細 saves a name / image URL for a PI-only product without opening the dialog.

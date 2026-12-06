@@ -25,11 +25,11 @@ module.exports=({test,reportFile})=>{
   await s.page.waitForFunction(()=>window.__store['app_data/order_planner_v1']?.drafts?.JTC26B1101?.customerFinal?.ACE005);
   const saved=await s.page.evaluate(()=>window.__store['app_data/order_planner_v1'].drafts.JTC26B1101);
   assert.deepEqual(saved.customerFinal,{ACE005:{Lara:5}});assert.equal(saved.rows.ACE005,12);assert.equal(saved.customerSource,'live');
-  await s.page.locator('#container-tab').click();await s.page.locator('#sharedOrderList details > summary').first().click();
-  const list=await s.page.locator('#sharedOrderList').innerText();
+  const {frame:pf}=await s.planner();await pf.locator('[data-tab="containers"]').click();await pf.locator('#containerCards .ov-detail > summary').first().click();
+  const list=await pf.locator('#containerCards').innerText();
   assert(list.includes('含 Final 5 箱'),list);assert(list.includes('17'));
   await s.page.evaluate(()=>XLSX.writeFile=wb=>window.__exported=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1}));
-  await s.page.locator('[data-proposal-export="JTC26B1101"]').click();
+  await pf.locator('[data-export-excel="JTC26B1101"]').click();await s.page.waitForFunction(()=>!!window.__exported);
   const excel=await s.page.evaluate(()=>window.__exported);const line=excel.find(r=>r[0]==='ACE005');
   assert.equal(line[5],17);assert.equal(line[7],12);assert.equal(line[8],5);assert.equal(line[9],'Lara 5');
   await s.page.screenshot({path:path.join(path.dirname(reportFile),'V422-customer-final.png'),fullPage:true});

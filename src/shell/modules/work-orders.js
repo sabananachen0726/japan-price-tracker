@@ -221,6 +221,18 @@ export function initialize(context) {
     } catch(err) {status.textContent='操作失敗，請重試：' + (err.code ? '[' + err.code + '] ' : '') + err.message;}
     finally {noticeBusy = false; buttons.forEach(b => b.disabled = false);}
   });
+  // 貨櫃與 PI → 前往採購單總覽 (the list now lives in the planner).
+  document.getElementById('gotoPurchaseOverview')?.addEventListener('click', () => {
+    const plannerTab = document.getElementById('planner-tab');
+    let tries = 0;
+    const open = () => {
+      const tab = document.getElementById('plannerFrame')?.contentDocument?.querySelector('[data-tab="containers"]');
+      if (tab) tab.click(); else if (++tries < 40) setTimeout(open, 150);
+    };
+    // Open the overview after the planner tab has finished routing its own default view.
+    plannerTab?.addEventListener('shown.bs.tab', () => setTimeout(open, 50), {once: true});
+    plannerTab?.click();
+  });
   document.getElementById('sharedOrderList')?.addEventListener('click', e => {
     const btn = e.target.closest('[data-proposal-export],[data-proposal-delete]');
     if (!btn || !context.isAdmin()) return;
