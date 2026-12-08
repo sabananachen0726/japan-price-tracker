@@ -50,7 +50,8 @@ export function register(context) {
   const draftCard = ([k, d]) => {
     const own = Object.values(d.rows || {}).filter(x => +x > 0);
     const shared = context.deferredDrafts[k];
-    const status = shared?.updatedAt ? (context.dirtyDrafts.has(k) ? '已提交 · 有本機未提交修改' : '已提交') : shared?.preparedAt ? '已安排，待提交' : '本機未提交草稿';
+    const closed = context.purchasePool?.requests?.[k]?.closedAt;
+    const status = (shared?.updatedAt ? (context.dirtyDrafts.has(k) ? '已提交 · 有本機未提交修改' : '已提交') : shared?.preparedAt ? '已安排，待提交' : '本機未提交草稿') + (closed ? ' · 已結案（不在業務的工作單選單）' : '');
     let detail = '';
     if (shared?.updatedAt) {
       const lines = submittedLines(shared), qty = lines.reduce((n, l) => n + l.total, 0), finalQty = lines.reduce((n, l) => n + l.final, 0);

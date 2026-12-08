@@ -2123,6 +2123,7 @@
           "exportPlanButton"
         ],
         "imports": [
+          "purchasePool",
           "$",
           "currentKey",
           "esc",

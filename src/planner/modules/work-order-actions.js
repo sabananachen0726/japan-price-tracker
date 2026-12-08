@@ -1,3 +1,4 @@
+import {requestRemaining} from '../../shared/purchase-pool.js';
 // planner: work-order-actions. Declare dependencies here when adding cross-feature calls.
 export const definition = {
   "id": "work-order-actions",
@@ -23,15 +24,20 @@ export const definition = {
     "name": "exportPlanButton",
     "kind": "const"
   }],
-  "imports": ["$", "currentKey", "esc", "exportCsv", "persist", "plannerRole", "people", "previousContainerCode", "renderAll", "renderPlan", "saveDraft", "state", "trackerFeed", "updateZoom", "zoomScale"],
+  "imports": ["purchasePool", "$", "currentKey", "esc", "exportCsv", "persist", "plannerRole", "people", "previousContainerCode", "renderAll", "renderPlan", "saveDraft", "state", "trackerFeed", "updateZoom", "zoomScale"],
   "writes": ["applyPreparedDefaults", "exportPlanButton", "loadWork", "preparedWorks", "previousContainerCode", "renderNotes", "selectedWorkApplied", "updateWorkSelect", "zoomScale"]
 };
 export function register(context) {
   context.preparedWorks = function preparedWorks() {
     return Object.entries(context.state.drafts || {}).filter(([code, d]) => !code.startsWith('__') && (d?.preparedAt || Object.values(d?.rows || {}).some(n => +n > 0) || Object.values(d?.itemNotes || {}).some(n => String(n).trim()))).sort((a, b) => String(b[1].preparedAt || b[1].updatedAt || '').localeCompare(String(a[1].preparedAt || a[1].updatedAt || '')));
   };
+  // A 業務單 that was 結案 (or fully turned into PIs) no longer shows in the picker; it stays in 採購單總覽.
+  const finished = code => {
+    const r = context.purchasePool?.requests?.[code];
+    return !!r && (!!r.closedAt || requestRemaining(r) <= 0 && Object.values(r.lines || {}).some(l => Object.keys(l.covered || {}).length || l.cancelled));
+  };
   context.updateWorkSelect = function updateWorkSelect() {
-    const list = context.preparedWorks(),
+    const list = context.preparedWorks().filter(([code]) => !finished(code)),
       sel = context.$('workSelect'),
       old = sel.value;
     sel.innerHTML = '<option value="">自行輸入／新工作單</option>' + list.map(([code, d]) => `<option value="${context.esc(code)}">${context.esc(code)} · ${context.esc(d.kind === 'frozen' ? '冷凍' : '乾貨')} · ${context.esc(d.arrival || '待定')}</option>`).join('');

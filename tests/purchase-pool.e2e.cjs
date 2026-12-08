@@ -53,6 +53,8 @@ module.exports=({test,reportFile})=>{
   assert(s.dialogs.some(d=>d.includes('1 項取消')));
   await frame.locator('.pool-status.ok').waitFor();
   assert((await frame.locator('[data-ov-tab="pending"]').innerText()).includes('0'));
+  // A closed request leaves the work-order picker.
+  await s.page.waitForFunction(()=>![...document.querySelector('#plannerFrame').contentDocument.querySelectorAll('#workSelect option')].some(o=>o.value==='JXX26B0301'));
  });
  test('POOL-05','採購單總覽','已提交但未加入的工作單可勾選加入處理中；有同名 PI 的不列出',async s=>{
   await s.page.evaluate(async()=>{appData.finalPiContainers={JSR26B0399:{container:'JSR26B0399',rows:[{itemCode:'ACE005',barcode:'4901071404000',qty:3}]}};await saveFirebaseData();window.__store['app_data/order_planner_v1']={drafts:{OLD26B0101:{kind:'dry',arrival:'',coverage:1,rows:{ACE005:4},updatedAt:'2026-11-01T00:00:00.000Z',submittedBy:'sales@example.com'},JSR26B0399:{kind:'dry',arrival:'',coverage:1,rows:{ACE005:3},updatedAt:'2026-11-02T00:00:00.000Z'}}};for(const cb of window.__listeners['app_data/order_planner_v1']||[])cb({exists:()=>true,data:()=>structuredClone(window.__store['app_data/order_planner_v1'])})});
