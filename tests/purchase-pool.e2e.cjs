@@ -42,6 +42,10 @@ module.exports=({test,reportFile})=>{
   await frame.locator('[data-pool-request="JXX26B0301"]').waitFor();
   assert((await frame.locator('[data-ov-tab="pending"]').innerText()).includes('1'));
   await frame.locator('[data-pool-close="JXX26B0301"]').click();
+  await frame.locator('select[data-close-choice="ACE005"]').selectOption('seasonal');
+  // A data refresh re-renders the page; the choice must stay.
+  await s.page.evaluate(()=>document.querySelector('#plannerFrame').contentWindow.renderAll());
+  assert.equal(await frame.locator('select[data-close-choice="ACE005"]').inputValue(),'seasonal');
   await frame.locator('select[data-close-choice="ACE005"]').selectOption('moq');
   await s.page.screenshot({path:path.join(path.dirname(reportFile),'V4260-overview-close.png'),fullPage:false});
   await frame.locator('[data-pool-close-confirm="JXX26B0301"]').click();
