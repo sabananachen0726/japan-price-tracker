@@ -9,12 +9,13 @@ export function piPoolPlan(appData, pool, groups, links = {}) {
   let current = {requests: {...(pool?.requests || {})}};
   const updates = {}, summary = [], at = new Date().toISOString();
   for (const g of groups) {
-    const totals = {};
+    const totals = {}, barcodes = {};
     for (const r of g.rows || []) {
-      const key = String(resolve(r).key || '').toUpperCase(), qty = Number(r.qty) || 0;
+      const id = resolve(r), key = String(id.key || '').toUpperCase(), qty = Number(r.qty) || 0;
       if (key && qty > 0) totals[key] = (totals[key] || 0) + qty;
+      if (key && (r.barcode || id.barcode)) barcodes[key] ||= String(r.barcode || id.barcode);
     }
-    const plan = planPiCoverage(current, g.container, totals, {at});
+    const plan = planPiCoverage(current, g.container, totals, {at, barcodes});
     Object.assign(updates, plan.updates);
     current = {requests: {...current.requests, ...plan.updates}};
     summary.push({container: g.container, matches: summarizeMatches(plan.matches), reverted: Object.keys(plan.updates).length > 0 && !plan.matches.length});

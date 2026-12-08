@@ -141,7 +141,7 @@ export function register(context) {
       const info = context.factorInfo(i), inv = context.state.inventory?.[i.code];
       extra += `<div class="hub-section"><h4>庫存與單位</h4><p>MYOB 庫存：<b>${inv ? context.fmt(inv.stock) : '未配對'}</b> · 採購單位：${context.esc(i.custom || '—')} · 換算：${context.esc(context.factor(i) ?? '待確認')}${needsMyob(e) ? '<br><span class="mini muted">MYOB 未配對或換算待確認，需重新匯入 MYOB 才能補。</span>' : ''}${info.source !== 'MYOB' ? '' : ''}</p></div>`;
       const transit = context.incoming(i, '', '');
-      extra += `<div class="hub-section"><h4>在途</h4>${transit.details.length ? `<table class="hub-mini-table"><tbody>${transit.details.map(t => `<tr><td>${context.esc(t.container)}</td><td>${t.pending ? '處理中' : context.esc(dmy(t.eta) || '待定')}</td><td class="right">${context.fmt(t.qty)} 箱</td></tr>`).join('')}</tbody></table>` : '<p class="mini muted">目前沒有在途或處理中。</p>'}</div>`;
+      extra += `<div class="hub-section"><h4>在途</h4>${transit.details.length ? `<table class="hub-mini-table"><tbody>${transit.details.map(t => `<tr><td>${context.esc(t.container)}</td><td>${t.pending ? (t.carried ? '延到下次' : '處理中') : context.esc(dmy(t.eta) || '待定')}</td><td class="right">${context.fmt(t.qty)} 箱</td></tr>`).join('')}</tbody></table>` : '<p class="mini muted">目前沒有在途或處理中。</p>'}</div>`;
       const p = protection(e);
       extra += `<div class="hub-section"><h4>客找保護</h4>${p ? `<p>${context.esc(p.store)} 保護到 ${context.esc(dmy(p.expiresOn))}</p>` : '<p class="mini muted">沒有保護中的店家。</p>'}</div>`;
     }

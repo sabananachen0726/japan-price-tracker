@@ -24,7 +24,7 @@ export const definition = {
     "name": "exportPlanButton",
     "kind": "const"
   }],
-  "imports": ["purchasePool", "$", "currentKey", "esc", "exportCsv", "persist", "plannerRole", "people", "previousContainerCode", "renderAll", "renderPlan", "saveDraft", "state", "trackerFeed", "updateZoom", "zoomScale"],
+  "imports": ["allPis", "purchasePool", "$", "currentKey", "esc", "exportCsv", "persist", "plannerRole", "people", "previousContainerCode", "renderAll", "renderPlan", "saveDraft", "state", "trackerFeed", "updateZoom", "zoomScale"],
   "writes": ["applyPreparedDefaults", "exportPlanButton", "loadWork", "preparedWorks", "previousContainerCode", "renderNotes", "selectedWorkApplied", "updateWorkSelect", "zoomScale"]
 };
 export function register(context) {
@@ -33,6 +33,8 @@ export function register(context) {
   };
   // A 業務單 that was 結案 (or fully turned into PIs) no longer shows in the picker; it stays in 採購單總覽.
   const finished = code => {
+    // A work order named after a PI that has arrived is done too.
+    if (context.allPis().some(p => String(p.container || '').trim().toUpperCase() === code && p.received)) return true;
     const r = context.purchasePool?.requests?.[code];
     return !!r && (!!r.closedAt || requestRemaining(r) <= 0 && Object.values(r.lines || {}).some(l => Object.keys(l.covered || {}).length || l.cancelled));
   };

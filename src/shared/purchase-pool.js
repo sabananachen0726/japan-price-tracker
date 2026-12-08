@@ -14,6 +14,17 @@ const num = value => {
 };
 export const poolKey = normalizeCode;
 
+const digits = value => String(value || '').replace(/\D/g, '');
+function barcodeOfLine(code, barcode) {
+  const b = digits(barcode) || (String(code).startsWith('__JAN_') ? digits(String(code).slice(6)) : '');
+  return /^\d{8,14}$/.test(b) ? b : '';
+}
+// Same product: same Item Code, or the same barcode (a new product that got its Item Code later).
+export function sameProduct(lineCode, line, code, barcode) {
+  if (poolKey(lineCode) === poolKey(code)) return true;
+  const b = barcodeOfLine(code, barcode), lb = barcodeOfLine(lineCode, line?.barcode);
+  return !!b && !!lb && b === lb;
+}
 export function coveredQty(line) {
   return Object.values(line?.covered || {}).reduce((n, q) => n + num(q), 0);
 }
@@ -49,6 +60,9 @@ export function requestFromSubmission(existing, work, {name, at, by}) {
     const line = {qty};
     const label = String(work.snapshot?.[code]?.name || before.name || '').slice(0, 80);
     if (label) line.name = label;
+    // The barcode lets a PI match this line even after the product gets a new Item Code.
+    const barcode = barcodeOfLine(code, work.snapshot?.[code]?.barcode || before.barcode);
+    if (barcode) line.barcode = barcode;
     if (Object.keys(before.covered || {}).length) line.covered = {...before.covered};
     if (before.cancelled) line.cancelled = {...before.cancelled};
     if (before.carried) line.carried = before.carried;
@@ -58,12 +72,13 @@ export function requestFromSubmission(existing, work, {name, at, by}) {
   return request;
 }
 // Pending boxes for one item, excluding the request currently being edited.
-export function pendingFor(pool, code, exclude = '') {
-  const key = poolKey(code), skip = poolKey(exclude), out = [];
+export function pendingFor(pool, code, exclude = '', barcode = '') {
+  const skip = poolKey(exclude), out = [];
   for (const [name, request] of Object.entries(pool?.requests || {})) {
     if (poolKey(name) === skip) continue;
-    const remaining = lineRemaining(request.lines?.[key]);
-    if (remaining > 0) out.push({request: poolKey(name), qty: remaining, submittedAt: request.submittedAt || ''});
+    let remaining = 0, carried = false;
+    for (const [lineCode, line] of Object.entries(request.lines || {})) if (sameProduct(lineCode, line, code, barcode)) { remaining += lineRemaining(line); carried ||= !!line.carried; }
+    if (remaining > 0) out.push({request: poolKey(name), qty: remaining, submittedAt: request.submittedAt || '', carried});
   }
   return out.sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt)) || a.request.localeCompare(b.request));
 }
@@ -83,7 +98,7 @@ export function revertContainer(request, container) {
 }
 // Match one PI container (totals by item code) against open lines, oldest
 // request first. A PI short of the request leaves the difference pending.
-export function planPiCoverage(pool, container, piTotals, {at} = {}) {
+export function planPiCoverage(pool, container, piTotals, {at, barcodes = {}} = {}) {
   const key = poolKey(container), requests = {}, touched = new Set();
   for (const [name, request] of Object.entries(pool?.requests || {})) {
     const reverted = revertContainer(request, key);
@@ -97,13 +112,16 @@ export function planPiCoverage(pool, container, piTotals, {at} = {}) {
     let left = num(qty);
     for (const name of order) {
       if (left <= 0) break;
-      const line = requests[name].lines?.[code];
-      const take = Math.min(left, lineRemaining(line));
-      if (take <= 0) continue;
-      line.covered = {...(line.covered || {}), [key]: take};
-      left -= take;
-      touched.add(name);
-      matches.push({request: name, code, qty: take});
+      for (const [lineCode, line] of Object.entries(requests[name].lines || {})) {
+        if (left <= 0) break;
+        if (!sameProduct(lineCode, line, code, barcodes[rawCode] || barcodes[code])) continue;
+        const take = Math.min(left, lineRemaining(line));
+        if (take <= 0) continue;
+        line.covered = {...(line.covered || {}), [key]: take};
+        left -= take;
+        touched.add(name);
+        matches.push({request: name, code: lineCode, qty: take});
+      }
     }
   }
   const updates = {};

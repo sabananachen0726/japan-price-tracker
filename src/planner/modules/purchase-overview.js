@@ -14,7 +14,7 @@ export const definition = {
   "writes": ["purchasePool", "renderPurchaseOverview"]
 };
 // Choices made in the 結案 form and unticked boxes survive re-renders (data refreshes arrive any time).
-const view = {tab: 'drafts', closing: '', closeChoices: {}, unpicked: new Set(), allArrived: false, status: '', statusKind: '', pendingRequest: ''};
+const view = {tab: 'drafts', summaryCarried: false, closing: '', closeChoices: {}, unpicked: new Set(), allArrived: false, status: '', statusKind: '', pendingRequest: ''};
 const dmy = value => {
   const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? `${m[3]}/${m[2]}/${m[1]}` : '—';
@@ -68,7 +68,7 @@ export function register(context) {
     const staleOrders = staleCustomerOrders(r, context.state.orders);
     const draft = context.state.drafts[name];
     const reason = l => l.cancelled ? `取消 ${context.fmt(l.cancelled.qty)}（${context.esc(CANCEL_REASONS[l.cancelled.reason] || l.cancelled.reason)}）` : '—';
-    const rows = lines.map(l => `<tr class="${l.remaining > 0 ? '' : 'pool-done'}"><td>${context.esc(l.code)}</td><td>${context.esc(l.name || '')}</td><td class="right">${context.fmt(l.qty)}</td><td>${Object.entries(l.covered).map(([c, q]) => `${context.esc(c)} ${context.fmt(q)}`).join('、') || '—'}</td><td>${reason(l)}</td><td class="right"><strong>${l.remaining > 0 ? context.fmt(l.remaining) : '✓'}</strong>${l.remaining > 0 && l.carried ? '<div class="mini muted">延到下次</div>' : ''}</td>${closing ? `<td>${l.remaining > 0 ? `<select data-close-choice="${context.esc(l.code)}" aria-label="${context.esc(l.code)} 處理方式"><option value="carry">延到下次</option>${Object.entries(CANCEL_REASONS).map(([k, v]) => `<option value="${k}"${view.closeChoices[l.code] === k ? ' selected' : ''}>取消：${context.esc(v)}</option>`).join('')}</select>` : ''}</td>` : ''}</tr>`).join('');
+    const rows = lines.map(l => `<tr class="${l.remaining > 0 ? '' : 'pool-done'}"><td>${context.esc(String(l.code).startsWith('__JAN_') ? '待補（' + l.code.slice(6) + '）' : l.code)}</td><td>${context.esc(l.name || '')}</td><td class="right">${context.fmt(l.qty)}</td><td>${Object.entries(l.covered).map(([c, q]) => `${context.esc(c)} ${context.fmt(q)}`).join('、') || '—'}</td><td>${reason(l)}</td><td class="right"><strong>${l.remaining > 0 ? context.fmt(l.remaining) : '✓'}</strong>${l.remaining > 0 && l.carried ? '<div class="mini muted">延到下次</div>' : ''}</td>${closing ? `<td>${l.remaining > 0 ? `<select data-close-choice="${context.esc(l.code)}" aria-label="${context.esc(l.code)} 處理方式"><option value="carry">延到下次</option>${Object.entries(CANCEL_REASONS).map(([k, v]) => `<option value="${k}"${view.closeChoices[l.code] === k ? ' selected' : ''}>取消：${context.esc(v)}</option>`).join('')}</select>` : ''}</td>` : ''}</tr>`).join('');
     return `<details class="panel pool-card${stale ? ' pool-stale' : ''}" data-pool-request="${context.esc(name)}"${closing || remaining > 0 ? ' open' : ''}><summary><b>${context.esc(name)}</b> <span class="tag">${remaining > 0 ? `處理中 ${open.length} 項／${context.fmt(remaining)} 箱` : '已完成'}</span>${r.closedAt && remaining > 0 ? ' <span class="tag">已結案 · 有延後品項</span>' : ''}${stale ? ` <span class="tag pool-stale-tag">已 ${age} 天</span>` : ''} <span class="muted">已提交 ${dmy(brisbaneDay(r.submittedAt))}${r.submittedBy ? ' · ' + context.esc(r.submittedBy) : ''}</span></summary>${staleOrders.length ? `<div class="pool-warn">客訂表還有 ${staleOrders.length} 筆寫著 ${context.esc(name)}，但這些品項已轉入 PI。請把客訂更新成正式櫃號：${context.esc([...new Set(staleOrders.map(o => o.code))].join('、'))}</div>` : ''}<div class="pool-table-wrap"><table class="pool-table"><thead><tr><th>品號</th><th>商品</th><th class="right">業務單</th><th>已轉 PI</th><th>已取消</th><th class="right">處理中</th>${closing ? '<th>結案處理</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div><div class="row pool-actions">${draft ? `<button data-open="${context.esc(name)}">開啟業務單</button>` : ''}${draft && admin() && live() ? `<button data-rename="${context.esc(name)}">改名</button>` : ''}${admin() && live() && open.length && !closing ? `<button data-pool-close="${context.esc(name)}">結案…</button>` : ''}${closing ? `<button class="primary" data-pool-close-confirm="${context.esc(name)}">確認結案</button><button data-pool-close-cancel>取消</button><span class="mini muted">「延到下次」會留在處理中，下次訂貨繼續扣；取消的品項不再計算。</span>` : ''}</div></details>`;
   };
   const piCard = p => {
@@ -94,6 +94,19 @@ export function register(context) {
       body = `<p class="intro">業務單提交後、還沒有 PI 的品項。訂貨規劃的在途會扣掉這些箱數；匯入 PI 時會依品號劃掉。超過 ${POOL_STALE_DAYS} 天標紅。</p>`;
       if (!live()) body += '<p class="pool-warn">處理中只在 LIVE 模式運作；TEST 模式不會記錄。</p>';
       if (live() && unpooled.length) body += `<div class="panel pool-migrate"><h3>還沒加入處理中的已提交工作單（${unpooled.length}）</h3><p class="intro">這些工作單已提交，但沒有同名 PI，也還沒放進處理中。${admin() ? '預設全部勾選；已經到貨或不需要的請取消勾選，再按「加入處理中」。' : '請 Admin 確認是否加入。'}</p>${unpooled.map(([k, d]) => `<label class="pool-migrate-row">${admin() ? `<input type="checkbox" data-pool-pick="${context.esc(k)}"${view.unpicked.has(k) ? '' : ' checked'}>` : ''}<b>${context.esc(k)}</b> <span class="muted">提交 ${dmy(brisbaneDay(context.deferredDrafts[k].updatedAt))} · ${Object.values(d.rows || {}).filter(x => +x > 0).length} 款</span></label>`).join('')}${admin() ? '<div class="row pool-actions"><button class="primary" data-pool-add>加入處理中</button></div>' : ''}</div>`;
+      // All pending items across requests, by Item Code (延到下次 can be shown alone).
+      const byItem = new Map();
+      for (const [name, r] of pending) for (const l of requestLines(r)) {
+        if (l.remaining <= 0) continue;
+        const key = l.barcode ? 'BC:' + l.barcode : l.code;
+        const row = byItem.get(key) || {code: l.code, name: l.name || '', qty: 0, carried: false, from: []};
+        if (!String(l.code).startsWith('__')) row.code = l.code;
+        row.qty += l.remaining; row.carried ||= !!l.carried; row.from.push({name, qty: l.remaining, carried: !!l.carried});
+        byItem.set(key, row);
+      }
+      const items = [...byItem.values()].sort((a, b) => (a.code.startsWith('__') - b.code.startsWith('__')) || a.code.localeCompare(b.code, 'en', {numeric: true}));
+      const shown = view.summaryCarried ? items.filter(i => i.carried) : items;
+      if (items.length) body += `<details class="panel pool-summary"${view.summaryOpen ? ' open' : ''}><summary><b>依品項彙總</b>：${items.length} 項／${context.fmt(items.reduce((n, i) => n + i.qty, 0))} 箱處理中，其中延到下次 ${items.filter(i => i.carried).length} 項</summary><div class="row pool-actions"><button type="button" data-summary-carried="0" class="${view.summaryCarried ? '' : 'primary'}">全部</button><button type="button" data-summary-carried="1" class="${view.summaryCarried ? 'primary' : ''}">只看延到下次</button></div><div class="pool-table-wrap"><table class="pool-table"><thead><tr><th>Item Code</th><th>商品</th><th class="right">處理中</th><th>來自業務單</th></tr></thead><tbody>${shown.map(i => `<tr><td>${context.esc(i.code.startsWith('__JAN_') ? '待補（' + i.code.slice(6) + '）' : i.code)}</td><td>${context.esc(i.name)}</td><td class="right"><b>${context.fmt(i.qty)}</b></td><td>${i.from.map(f => `${context.esc(f.name)} ${context.fmt(f.qty)}${f.carried ? ' <span class="tag">延到下次</span>' : ''}`).join('、')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">沒有延到下次的品項。</td></tr>'}</tbody></table></div></details>`;
       body += pending.map(([k, r]) => requestCard(k, r, today)).join('') || '<p class="muted">目前沒有處理中的品項。</p>';
       if (finished.length) body += `<details class="panel"><summary>已完成的業務單（${finished.length}）</summary>${finished.map(([k, r]) => requestCard(k, r, today)).join('')}</details>`;
     }
@@ -143,6 +156,7 @@ export function initialize(context) {
     context.renderPurchaseOverview();
     window.parent.postMessage({type: 'KAISI_POOL_ACTION', action, requestId, ...payload}, '*');
   };
+  context.$('containerCards').addEventListener('toggle', e => { if (e.target.classList?.contains('pool-summary')) view.summaryOpen = e.target.open; }, true);
   context.$('containerCards').addEventListener('change', e => {
     const choice = e.target.closest('[data-close-choice]'), pick = e.target.closest('[data-pool-pick]');
     if (choice) view.closeChoices[choice.dataset.closeChoice] = choice.value;
@@ -150,8 +164,9 @@ export function initialize(context) {
   });
   context.$('viewSubmitted')?.addEventListener('click', () => { view.tab = 'drafts'; view.closing = ''; context.renderPurchaseOverview(); });
   context.$('containerCards').addEventListener('click', e => {
-    const t = e.target.closest('[data-ov-tab],[data-ov-all],[data-pool-close],[data-pool-close-cancel],[data-pool-close-confirm],[data-pool-add],[data-rename],[data-export-excel]');
+    const t = e.target.closest('[data-ov-tab],[data-ov-all],[data-pool-close],[data-pool-close-cancel],[data-pool-close-confirm],[data-pool-add],[data-rename],[data-export-excel],[data-summary-carried]');
     if (!t) return;
+    if (t.dataset.summaryCarried) { view.summaryCarried = t.dataset.summaryCarried === '1'; view.summaryOpen = true; return context.renderPurchaseOverview(); }
     if (t.dataset.exportExcel) return window.parent.postMessage({type: 'KAISI_PROPOSAL_EXPORT', code: t.dataset.exportExcel}, '*');
     if (t.dataset.rename) return rename(t.dataset.rename);
     if (t.dataset.ovTab) { view.tab = t.dataset.ovTab; view.closing = ''; view.status = ''; }

@@ -53,7 +53,7 @@ test('re-importing the same PI replaces its earlier coverage instead of adding t
 
 test('pending excludes the request being edited and closed lines', () => {
   const pool = {requests: {JXX26B0301: requestFromSubmission(null, {rows: {ACE005: 10}}, {name: 'JXX26B0301', at: '2026-11-01'})}};
-  assert.deepEqual(pendingFor(pool, 'ace005'), [{request: 'JXX26B0301', qty: 10, submittedAt: '2026-11-01'}]);
+  assert.deepEqual(pendingFor(pool, 'ace005'), [{request: 'JXX26B0301', qty: 10, submittedAt: '2026-11-01', carried: false}]);
   assert.deepEqual(pendingFor(pool, 'ACE005', 'jxx26b0301'), []);
 });
 
@@ -83,4 +83,17 @@ test('customer orders still written on the request name are flagged once a PI to
   r.lines.A.covered = {JSR26B0301: 5};
   const orders = [{code: 'A', container: 'JXX26B-0301', status: 'Final', qty: 2, unit: 'CTN'}, {code: 'B', container: 'JXX26B0301', status: 'Final', qty: 1, unit: 'CTN'}, {code: 'A', container: 'JXX26B0301', status: '已出貨', qty: 1, unit: 'CTN'}];
   assert.deepEqual(staleCustomerOrders(r, orders).map(o => o.code), ['A']);
+});
+
+test('a new product submitted by barcode is matched by a PI that already knows its Item Code', () => {
+  const pool = {requests: {JXX27B0201: requestFromSubmission(null, {rows: {__JAN_4571365752980: 6, ACE005: 2}, snapshot: {ACE005: {barcode: '4901071404000'}}}, {name: 'JXX27B0201', at: '2026-11-01'})}};
+  assert.equal(pool.requests.JXX27B0201.lines.__JAN_4571365752980.barcode, '4571365752980');
+  // The product is now MIR002: pending shows under its new code too.
+  assert.equal(pendingFor(pool, 'MIR002', '', '4571365752980')[0].qty, 6);
+  const {updates, matches} = planPiCoverage(pool, 'JTC27B0201', {MIR002: 4}, {at, barcodes: {MIR002: '4571365752980'}});
+  assert.deepEqual(matches, [{request: 'JXX27B0201', code: '__JAN_4571365752980', qty: 4}]);
+  assert.equal(lineRemaining(updates.JXX27B0201.lines.__JAN_4571365752980), 2);
+  // Split across two containers by supplier: each PI takes its own items.
+  const second = planPiCoverage({requests: updates}, 'JSR27B0201', {ACE005: 2}, {at, barcodes: {ACE005: '4901071404000'}});
+  assert.equal(lineRemaining(second.updates.JXX27B0201.lines.ACE005), 0);
 });

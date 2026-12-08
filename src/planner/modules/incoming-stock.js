@@ -106,10 +106,10 @@ export function register(context) {
     }
     details.sort((a, b) => context.compareContainerIds(a.container, b.container));
     // 處理中: submitted requests with no PI yet still count, so nobody orders them twice.
-    for (const p of pendingFor(context.purchasePool, item.code, current)) {
+    for (const p of pendingFor(context.purchasePool, item.code, current, item.barcode)) {
       const qty = context.round(p.qty);
       sum += qty;
-      details.push({container: p.request, qty, pending: true, version: '處理中', eta: '', etaEstimated: false});
+      details.push({container: p.request, qty, pending: true, carried: p.carried, version: p.carried ? '延到下次' : '處理中', eta: '', etaEstimated: false});
     }
     return {
       sum: context.round(sum),

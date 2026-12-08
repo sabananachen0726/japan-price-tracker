@@ -3,7 +3,7 @@ const path=require('node:path');
 const pool=()=>window.__store['app_data/order_planner_v1']?.pool?.requests||{};
 module.exports=({test,reportFile})=>{
  async function submit(s,code,qty){const {frame,handle}=await s.planner();await frame.locator('#container').fill(code);await frame.locator('#search').fill('ACE005');await frame.locator('input[data-qty="ACE005"]').fill(String(qty));await frame.locator('#savePlan').click();await s.page.waitForFunction(code=>!!window.__store['app_data/order_planner_v1']?.drafts?.[code]?.updatedAt,code);return {frame,handle};}
- async function importPi(s,container,qty){await s.imports('pi');await s.page.locator('#finalPiPaste').evaluate(e=>e.closest('details').open=true);await s.page.locator('#finalPiContainer').fill(container);await s.page.locator('#finalPiSupplier').selectOption('SilkRoad');await s.page.locator('#finalPiPaste').fill(`4901071404000\t${qty}\tACE005\t100\t2027-01-01`);await s.page.locator('#btnImportFinalPi').click();await s.page.locator('#piPastePreviewApply').click();}
+ async function importPi(s,container,qty,bc='4901071404000',code='ACE005'){await s.imports('pi');await s.page.locator('#finalPiPaste').evaluate(e=>e.closest('details').open=true);await s.page.locator('#finalPiContainer').fill(container);await s.page.locator('#finalPiSupplier').selectOption('SilkRoad');await s.page.locator('#finalPiPaste').fill(`${bc}\t${qty}\t${code}\t100\t2027-01-01`);await s.page.locator('#btnImportFinalPi').click();await s.page.locator('#piPastePreviewApply').click();}
  test('POOL-01','處理中','沒有 PI 的業務單提交後進入處理中，其他工作單的在途會算進去',async s=>{
   const {frame,handle}=await submit(s,'JXX26B0301',10);
   const r=await s.page.evaluate(()=>window.__store['app_data/order_planner_v1'].pool.requests.JXX26B0301);
@@ -107,4 +107,34 @@ module.exports=({test,reportFile})=>{
   assert((await frame.locator('.pool-status').innerText()).includes('已經有工作單'));
   assert(await s.page.evaluate(()=>!!window.__store['app_data/order_planner_v1'].drafts.JXX26B0301));
  },{prompt:'JXX26B0302'});
+ test('POOL-10','處理中','新品以條碼進處理中，取得 Item Code 後的 PI 仍能劃掉；依品項彙總可只看延到下次',async s=>{
+  await s.page.evaluate(async()=>{appData.finalPiContainers={JSR27B0101F:{container:'JSR27B0101F',rows:[{barcode:'4571365752980',qty:1}]}};await saveFirebaseData()});
+  const {frame}=await s.planner();
+  await frame.locator('#kind').selectOption('frozen');await frame.locator('#container').fill('JXX27B0201F');await frame.locator('#container').press('Tab');
+  const q=frame.locator('input[data-qty="__JAN_4571365752980"]');await q.fill('6');await q.dispatchEvent('input');
+  await frame.locator('#savePlan').click();
+  await s.page.waitForFunction(()=>window.__store['app_data/order_planner_v1']?.pool?.requests?.JXX27B0201F?.lines?.__JAN_4571365752980?.barcode==='4571365752980');
+  // The product gets an Item Code in the master, then its PI arrives under that code.
+  await s.page.evaluate(async()=>{appData.products['4571365752980']={itemCode:'MIR002',sourceBarcode:'4571365752980',name:'札幌焦糖布蕾',kind:'frozen'};appData.itemToBarcode.MIR002='4571365752980';await saveFirebaseData()});
+  await importPi(s,'JTC27B0201F',4,'4571365752980','MIR002');
+  await s.page.locator('#piPoolDialog').waitFor();
+  assert((await s.page.locator('#piPoolDialog').innerText()).includes('JXX27B0201F 1 項／4 箱'));
+  await s.page.locator('[data-pool="apply"]').click();
+  await s.page.waitForFunction(()=>window.__store['app_data/order_planner_v1'].pool.requests.JXX27B0201F.lines.__JAN_4571365752980.covered?.JTC27B0201F===4);
+  // Close: carry the remaining 2 boxes; the summary lists it under 只看延到下次.
+  await s.planner();
+  await frame.locator('[data-tab="containers"]').click();await frame.locator('[data-ov-tab="pending"]').click();
+  await frame.locator('[data-pool-close="JXX27B0201F"]').click();await frame.locator('[data-pool-close-confirm="JXX27B0201F"]').click();
+  await s.page.waitForFunction(()=>!!window.__store['app_data/order_planner_v1'].pool.requests.JXX27B0201F.closedAt);
+  await frame.locator('.pool-summary > summary').click();await frame.locator('[data-summary-carried="1"]').click();
+  const txt=await frame.locator('.pool-summary').innerText();
+  assert(txt.includes('MIR002')||txt.includes('4571365752980'),txt);assert(txt.includes('延到下次'),txt);
+ });
+ test('POOL-11','處理中','與 PI 同名的工作單在 PI 到貨後離開工作單選單',async s=>{
+  await s.page.evaluate(async()=>{appData.finalPiContainers={JSR26B0399:{container:'JSR26B0399',receivedDate:'2026-01-05',rows:[{itemCode:'ACE005',barcode:'4901071404000',qty:3}]},JSR27B0499:{container:'JSR27B0499',rows:[{itemCode:'ACE005',barcode:'4901071404000',qty:3}]}};await saveFirebaseData();window.__store['app_data/order_planner_v1']={drafts:{JSR26B0399:{kind:'dry',coverage:1,rows:{ACE005:3},updatedAt:'2025-12-01T00:00:00.000Z'},JSR27B0499:{kind:'dry',coverage:1,rows:{ACE005:3},updatedAt:'2026-12-01T00:00:00.000Z'}}};for(const cb of window.__listeners['app_data/order_planner_v1']||[])cb({exists:()=>true,data:()=>structuredClone(window.__store['app_data/order_planner_v1'])})});
+  const {frame}=await s.planner();
+  await s.page.waitForFunction(()=>[...document.querySelector('#plannerFrame').contentDocument.querySelectorAll('#workSelect option')].some(o=>o.value==='JSR27B0499'));
+  const opts=await frame.locator('#workSelect option').evaluateAll(o=>o.map(x=>x.value));
+  assert(!opts.includes('JSR26B0399'),opts.join());
+ });
 };
