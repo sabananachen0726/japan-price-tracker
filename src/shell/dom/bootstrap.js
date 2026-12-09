@@ -13,7 +13,8 @@ import * as feature10 from "./modules/master-import.js";
 import * as feature11 from "./modules/container-quote-events.js";
 import * as feature12 from "./modules/advanced-data-actions.js";
 import * as feature13 from "./modules/backup-restore.js";
-const features = [feature0, feature1, feature2, feature3, feature4, feature5, feature6, feature7, feature8, feature9, feature10, feature11, feature12, feature13];
+import * as feature14 from "./modules/onsight-sync.js";
+const features = [feature0, feature1, feature2, feature3, feature4, feature5, feature6, feature7, feature8, feature9, feature10, feature11, feature12, feature13, feature14];
 export function initializeDomFeatures(parent) {
   const runtime = createFeatureRuntime(features, {
     parent

@@ -144,6 +144,13 @@ service cloud.firestore {
       allow delete: if admin();
     }
 
+    // Onsight daily sync (GitHub Actions, Admin SDK). The site only reads it;
+    // server_private (Onsight token and sync progress) stays closed by the rule below.
+    match /app_data/onsight_sync_v1 {
+      allow read: if admin();
+      allow write: if false;
+    }
+
     // 其他資料禁止存取
     match /{document=**} {
       allow read, write: if false;

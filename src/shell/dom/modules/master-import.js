@@ -18,9 +18,12 @@ export const definition = {
   }, {
     "name": "previewJapanMaster",
     "kind": "function"
+  }, {
+    "name": "saveJapanMasterPlan",
+    "kind": "function"
   }],
   "imports": ["storageState", "auth", "currentDataMode", "escapeHtml", "isAdmin", "masterCurrentPage", "masterSelectedProducts", "migrateBarcodeReferences", "rebuildItemToBarcode", "refreshUI", "renderMasterImportHistory", "saveFirebaseData", "sendPlannerSnapshot"],
-  "writes": ["JapanMasterImport", "compressMasterUndo", "decompressMasterUndo", "japanMasterPending", "masterCurrentPage", "previewJapanMaster"]
+  "writes": ["JapanMasterImport", "compressMasterUndo", "decompressMasterUndo", "japanMasterPending", "masterCurrentPage", "previewJapanMaster", "saveJapanMasterPlan"]
 };
 export function register(context) {
   context.compressMasterUndo = async function compressMasterUndo(value) {
@@ -32,6 +35,49 @@ export function register(context) {
   context.decompressMasterUndo = async function decompressMasterUndo(value) {
     const bytes = Uint8Array.from(atob(value), c => c.charCodeAt(0));
     return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+  };
+  // Shared by the Excel import and the automatic Onsight sync: one undoable batch, same checks.
+  context.saveJapanMasterPlan = async function saveJapanMasterPlan(p, {onsight = null} = {}) {
+    const previous = window.appData;
+    const undo = {
+      beforeByKey: p.plan.beforeByKey,
+      moves: p.plan.moves,
+      previousJapanCodes: previous.masterJapanCodes ?? null
+    };
+    const undoGzip = await context.compressMasterUndo(undo);
+    if (p.scope !== context.currentDataMode || p.uid !== (context.auth.currentUser?.uid || '') || p.baseProducts !== JSON.stringify(window.appData.products || {})) throw Error('資料已改變，請重新預覽');
+    const candidate = structuredClone(previous);
+    candidate.products = p.plan.products;
+    candidate.masterJapanCodes = p.plan.japanCodes;
+    if (onsight) candidate.onsightSync = onsight;
+    const batch = {
+      id: 'master_' + Date.now(),
+      fileName: p.fileName,
+      importedAt: new Date().toLocaleString('zh-TW'),
+      addCount: p.plan.added,
+      updateCount: p.plan.updated,
+      undoGzip,
+      undoSchema: 2
+    };
+    candidate.masterImportBatches = [...(candidate.masterImportBatches || []), batch].slice(-5);
+    // Only the document that holds products counts here (quotes and PIs have their own in storage v2).
+    const mainBytes = () => capacityReport(candidate, {split: context.storageState.split})[0].bytes;
+    while (candidate.masterImportBatches.length > 1 && mainBytes() > 900000) candidate.masterImportBatches.shift();
+    if (mainBytes() > 950000) throw Error('主檔超過目前共享文件容量，本次未套用；請先匯出完整備份。');
+    window.appData = candidate;
+    for (const move of p.plan.moves) context.migrateBarcodeReferences(move.from, move.to);
+    context.rebuildItemToBarcode();
+    const ok = await context.saveFirebaseData();
+    if (!ok) {
+      window.appData = previous;
+      context.rebuildItemToBarcode();
+      throw Error('儲存失敗，原有主檔已保留，請重新預覽後再試');
+    }
+    context.masterSelectedProducts.clear();
+    context.masterCurrentPage = 1;
+    context.refreshUI();
+    context.renderMasterImportHistory();
+    context.sendPlannerSnapshot();
   };
   context.previewJapanMaster = async function previewJapanMaster(file) {
     if (!context.isAdmin()) throw Error('只有 Admin 可匯入商品主檔');
@@ -97,46 +143,8 @@ export function initialize(context) {
     const button = document.getElementById('japanMasterApply');
     button.disabled = true;
     document.getElementById('japanMasterStatus').textContent = '正在儲存日本貨主檔…';
-    const previous = window.appData;
     try {
-      const undo = {
-        beforeByKey: p.plan.beforeByKey,
-        moves: p.plan.moves,
-        previousJapanCodes: previous.masterJapanCodes ?? null
-      };
-      const undoGzip = await context.compressMasterUndo(undo);
-      if (p.scope !== context.currentDataMode || p.uid !== (context.auth.currentUser?.uid || '') || p.baseProducts !== JSON.stringify(window.appData.products || {})) throw Error('資料已改變，請重新預覽');
-      const candidate = structuredClone(previous);
-      candidate.products = p.plan.products;
-      candidate.masterJapanCodes = p.plan.japanCodes;
-      const batch = {
-        id: 'master_' + Date.now(),
-        fileName: p.fileName,
-        importedAt: new Date().toLocaleString('zh-TW'),
-        addCount: p.plan.added,
-        updateCount: p.plan.updated,
-        undoGzip,
-        undoSchema: 2
-      };
-      candidate.masterImportBatches = [...(candidate.masterImportBatches || []), batch].slice(-5);
-      // Only the document that holds products counts here (quotes and PIs have their own in storage v2).
-      const mainBytes = () => capacityReport(candidate, {split: context.storageState.split})[0].bytes;
-      while (candidate.masterImportBatches.length > 1 && mainBytes() > 900000) candidate.masterImportBatches.shift();
-      if (mainBytes() > 950000) throw Error('主檔超過目前共享文件容量，本次未套用；請先匯出完整備份。');
-      window.appData = candidate;
-      for (const move of p.plan.moves) context.migrateBarcodeReferences(move.from, move.to);
-      context.rebuildItemToBarcode();
-      const ok = await context.saveFirebaseData();
-      if (!ok) {
-        window.appData = previous;
-        context.rebuildItemToBarcode();
-        throw Error('儲存失敗，原有主檔已保留，請重新預覽後再試');
-      }
-      context.masterSelectedProducts.clear();
-      context.masterCurrentPage = 1;
-      context.refreshUI();
-      context.renderMasterImportHistory();
-      context.sendPlannerSnapshot();
+      await context.saveJapanMasterPlan(p);
       document.getElementById('japanMasterPreview').close();
       document.getElementById('japanMasterStatus').textContent = `已匯入 ${p.parsed.rows.length} 款日本貨，重複條碼全部保留。`;
       document.getElementById('masterCSVFile').value = '';

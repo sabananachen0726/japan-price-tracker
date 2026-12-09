@@ -44,3 +44,26 @@ Rollout order (the site works in v1 until step 3):
 
 To roll back before step 3, publish the previous rules again. After step 3, a
 full backup restore writes the three documents.
+
+## Onsight daily sync (V4.32.0)
+
+`.github/workflows/onsight-sync.yml` runs `scripts/onsight-sync/main.mjs` every day
+at 19:41 UTC (05:41 Brisbane) and on demand from the Actions tab. It only reads
+from Onsight (`POST /apitokens`, then `GET`), and writes with the Admin SDK:
+
+| Document | Contents | Rules |
+| --- | --- | --- |
+| `app_data/onsight_sync_v1` | Japan rows `[code, barcode, name, imgUrl, origin, itemKind, active]`, `revision`, `syncedAt`, `complete` | read: Admin; write: none (server only) |
+| `server_private/onsight_token` | Onsight auth token (valid 7 days, reused) | closed |
+| `server_private/onsight_state` | per-product custom-field cache and progress | closed |
+
+Custom fields (Place of Production, Item Kind, Barcode) need one call per product,
+so the first pass may take more than one run (Onsight allows 60 calls per minute,
+10,000 per day; the job keeps 1,500 a day in reserve). Only a complete list is
+published. An Admin page in LIVE applies a new `revision` through the same path as
+the Excel import and records an undoable batch.
+
+GitHub secrets: `ONSIGHT_API_KEY`, `ONSIGHT_API_SECRET`, `FIREBASE_SERVICE_ACCOUNT`
+(the whole service-account JSON from Firebase Console → Project settings →
+Service accounts). Without them the job exits without doing anything.
+Publish `firestore.rules` so Admins can read `onsight_sync_v1`.

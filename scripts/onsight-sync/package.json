@@ -1,0 +1,12 @@
+{
+  "name": "onsight-sync",
+  "private": true,
+  "type": "module",
+  "description": "Daily read-only Onsight product sync for Japan Price Tracker (GitHub Actions).",
+  "scripts": {
+    "sync": "node main.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "13.10.0"
+  }
+}

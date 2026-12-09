@@ -1,0 +1,33 @@
+name: Onsight product sync
+
+# Daily around 05:41 Brisbane (19:41 UTC). Can also be started by hand from the Actions tab.
+on:
+  schedule:
+    - cron: '41 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onsight-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: scripts/onsight-sync/package-lock.json
+      - run: npm ci --prefix scripts/onsight-sync
+      - name: Sync Onsight products to Firestore
+        run: node scripts/onsight-sync/main.mjs
+        env:
+          ONSIGHT_API_KEY: ${{ secrets.ONSIGHT_API_KEY }}
+          ONSIGHT_API_SECRET: ${{ secrets.ONSIGHT_API_SECRET }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}

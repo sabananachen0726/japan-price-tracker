@@ -1071,6 +1071,9 @@
       "imports": [
         "storageState",
         "requestDataDeletion",
+        "db",
+        "doc",
+        "onSnapshot",
         "CONTAINER_TRACKER_REF",
         "activeManagedContainer",
         "auth",

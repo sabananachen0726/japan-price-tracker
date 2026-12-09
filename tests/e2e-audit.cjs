@@ -161,6 +161,7 @@ require('./storage-v2.e2e.cjs')({test,reportFile});
 require('./sales-rolling.e2e.cjs')({test,reportFile});
 require('./container-archive.e2e.cjs')({test,reportFile});
 require('./work-notes.e2e.cjs')({test});
+require('./onsight-sync.e2e.cjs')({test});
 require('./pi-quantity-defaults.e2e.cjs')({test,reportFile});
 require('./pi-completeness.e2e.cjs')({test});
 require('./pi-temporary.e2e.cjs')({test});

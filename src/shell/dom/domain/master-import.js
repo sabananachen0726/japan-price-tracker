@@ -4,6 +4,89 @@ export const JapanMasterImport = {
     const s = String(v ?? '').replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[\s\-\u200B-\u200D\uFEFF]/g, '');
     return /^\d+$/.test(s) ? s : '';
   },
+  isJapan: origin => String(origin ?? '').toUpperCase().includes('JAPAN'),
+  validCode: code => !!code && code.length <= 100 && !/[\u0000-\u001f]/.test(code) && !['__PROTO__', 'PROTOTYPE', 'CONSTRUCTOR'].includes(code),
+  emptyStats: () => ({
+    total: 0,
+    japan: 0,
+    skipped: 0,
+    fallback: 0,
+    missingBarcode: 0,
+    duplicateCode: 0,
+    inactive: 0
+  }),
+  // One source row (Excel export or Onsight API) → master row. Both inputs go through here,
+  // so the automatic sync and the manual Excel import apply the same rules.
+  row(src) {
+    const primary = this.barcode(src.primaryBarcode),
+      fallback = this.barcode(src.fallbackBarcode),
+      itemKind = String(src.itemKind ?? '').trim(),
+      active = String(src.isActive ?? '').trim();
+    return {
+      code: this.norm(src.code),
+      barcode: primary || fallback,
+      usedFallback: !primary && !!fallback,
+      name: String(src.name ?? '').trim().replace(/^O\/S\s*-\s*/i, '').trim(),
+      imgUrl: String(src.imgUrl ?? '').trim(),
+      origin: String(src.origin ?? '').trim(),
+      itemKind,
+      kind: /frozen|冷凍|凍貨/i.test(itemKind) ? 'frozen' : itemKind ? 'dry' : 'unknown',
+      sourceActive: /^(yes|true|1|active)$/i.test(active),
+      inactive: /^(no|false|0|inactive)$/i.test(active)
+    };
+  },
+  // Adds a row to the parse result; returns false for skipped (non-Japan) rows.
+  collect(r, rows, origins, warnings, stats) {
+    if (!this.isJapan(r.origin)) {
+      stats.skipped++;
+      return false;
+    }
+    stats.japan++;
+    origins[r.origin] = (origins[r.origin] || 0) + 1;
+    if (r.usedFallback) stats.fallback++;
+    if (!r.barcode) stats.missingBarcode++;
+    if (r.inactive) stats.inactive++;
+    if (rows.has(r.code)) {
+      stats.duplicateCode++;
+      warnings.push(r.code + ' 重複品號，採最後一筆');
+    }
+    rows.set(r.code, {
+      code: r.code,
+      barcode: r.barcode,
+      name: r.name,
+      imgUrl: r.imgUrl,
+      origin: r.origin,
+      itemKind: r.itemKind,
+      kind: r.kind,
+      sourceActive: r.sourceActive
+    });
+    return true;
+  },
+  // Rows already mapped by the Onsight sync (same field names as row() input).
+  // Invalid codes are skipped and listed instead of stopping the whole sync.
+  fromSource(list) {
+    const rows = new Map(),
+      origins = {},
+      warnings = [],
+      stats = this.emptyStats();
+    for (const src of list || []) {
+      stats.total++;
+      const r = this.row(src);
+      if (!this.validCode(r.code)) {
+        if (this.isJapan(r.origin)) warnings.push('略過無效品號：' + (String(src.name ?? '').trim() || '（無品名）'));
+        stats.skipped++;
+        continue;
+      }
+      this.collect(r, rows, origins, warnings, stats);
+    }
+    if (!rows.size) throw Error('Onsight 同步資料沒有產地包含 JAPAN 的有效商品，未修改主檔');
+    return {
+      rows: [...rows.values()],
+      origins,
+      warnings,
+      stats
+    };
+  },
   parse(grid) {
     const normHeader = v => String(v ?? '').replace(/^\uFEFF/, '').trim().replace(/\s+/g, ' ').toLowerCase();
     const head = grid.findIndex(row => row.some(v => normHeader(v) === 'place of production value'));
@@ -16,52 +99,24 @@ export const JapanMasterImport = {
     const rows = new Map(),
       origins = {},
       warnings = [],
-      stats = {
-        total: 0,
-        japan: 0,
-        skipped: 0,
-        fallback: 0,
-        missingBarcode: 0,
-        duplicateCode: 0,
-        inactive: 0
-      };
+      stats = this.emptyStats();
     for (let n = head + 1; n < grid.length; n++) {
       const raw = grid[n];
       if (!raw.some(v => String(v ?? '').trim())) continue;
       stats.total++;
-      const get = h => idx(h) < 0 ? '' : String(raw[idx(h)] ?? '').trim(),
-        origin = get('Place of Production Value');
-      if (!origin.toUpperCase().includes('JAPAN')) {
-        stats.skipped++;
-        continue;
-      }
-      stats.japan++;
-      origins[origin] = (origins[origin] || 0) + 1;
+      const get = h => idx(h) < 0 ? '' : String(raw[idx(h)] ?? '').trim();
       const code = this.norm(get('Product Code'));
-      if (!code || code.length > 100 || /[\u0000-\u001f]/.test(code) || ['__PROTO__', 'PROTOTYPE', 'CONSTRUCTOR'].includes(code)) throw Error('第 ' + (n + 1) + ' 列的日本貨 Product Code 無效，未套用本次資料');
-      const primary = this.barcode(get('Barcode')),
-        fallback = this.barcode(get('Barcode Value')),
-        barcode = primary || fallback;
-      if (!primary && fallback) stats.fallback++;
-      if (!barcode) stats.missingBarcode++;
-      const itemKind = get('Item Kind Value'),
-        kind = /frozen|冷凍|凍貨/i.test(itemKind) ? 'frozen' : itemKind ? 'dry' : 'unknown';
-      const active = /^(yes|true|1)$/i.test(get('Is Active'));
-      if (/^no$/i.test(get('Is Active'))) stats.inactive++;
-      if (rows.has(code)) {
-        stats.duplicateCode++;
-        warnings.push(code + ' 重複品號，採最後一筆');
-      }
-      rows.set(code, {
+      if (!this.validCode(code) && this.isJapan(get('Place of Production Value'))) throw Error('第 ' + (n + 1) + ' 列的日本貨 Product Code 無效，未套用本次資料');
+      this.collect(this.row({
         code,
-        barcode,
-        name: get('Product Name').replace(/^O\/S\s*-\s*/i, '').trim(),
+        primaryBarcode: get('Barcode'),
+        fallbackBarcode: get('Barcode Value'),
+        name: get('Product Name'),
         imgUrl: get('Image URL'),
-        origin,
-        itemKind,
-        kind,
-        sourceActive: active
-      });
+        origin: get('Place of Production Value'),
+        itemKind: get('Item Kind Value'),
+        isActive: get('Is Active')
+      }), rows, origins, warnings, stats);
     }
     if (!rows.size) throw Error('本檔沒有 Place of Production Value 包含 JAPAN 的有效商品，未修改主檔');
     return {

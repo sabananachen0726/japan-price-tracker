@@ -17,7 +17,7 @@
 <details class="import-paste-auto"><summary>從 Excel 複製表格貼上（含標題列），自動辨識</summary><textarea id="importPasteAuto" class="form-control font-monospace mt-2" rows="6" spellcheck="false" placeholder="例如：Item Number	Name	On Hand	Custom List 3
 KR404	Kirin 午後奶茶	129	CTN"></textarea><button type="button" id="importPasteAutoGo" class="btn btn-primary mt-2">辨識並預覽</button></details>
 <div class="import-drop-types"><span>可自動辨識：</span><span>商品主檔（Onsight Excel）</span><span>歷史銷售 CSV／CSV.GZ</span><span>最新銷售 XLSM／XLSX</span><span>MYOB 庫存（Item Number、On Hand）</span><span>商品訂貨設定</span><span>保存期限</span><span>Active／Inactive</span><span>廠商 PI（單櫃／多櫃）</span><span>報價 CSV</span><span>完整備份 JSON</span></div>
-</section><section class="import-hub-section import-admin" id="hub-master" data-import-section="master"><div class="import-section-head"><h4>商品主檔</h4><p>直接匯入 Onsight Product Data Export Excel；按欄位名稱讀取，篩選 Place of Production Value 包含 JAPAN 的所有分類（不分大小寫）。依 Item Code 更新，同條碼商品全部保留並標註；未列出的舊商品不刪除。Admin 專用。</p></div><div class="bg-light p-3 border rounded mb-3">
+</section><section class="import-hub-section import-admin" id="hub-master" data-import-section="master"><div class="import-section-head"><h4>商品主檔</h4><p>直接匯入 Onsight Product Data Export Excel；按欄位名稱讀取，篩選 Place of Production Value 包含 JAPAN 的所有分類（不分大小寫）。依 Item Code 更新，同條碼商品全部保留並標註；未列出的舊商品不刪除。Admin 專用。</p></div><p id="onsightSyncStatus" class="small mb-3 p-2 border rounded bg-white" role="status">Onsight 自動同步：讀取中…</p><div class="bg-light p-3 border rounded mb-3">
                             <h6>匯入 Onsight Product Data Export Excel（只取日本貨）：</h6>
                             <div class="row g-2">
                                 <div class="col-md-9">

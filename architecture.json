@@ -1072,6 +1072,9 @@
         "imports": [
           "storageState",
           "requestDataDeletion",
+          "db",
+          "doc",
+          "onSnapshot",
           "CONTAINER_TRACKER_REF",
           "activeManagedContainer",
           "auth",
@@ -1456,7 +1459,8 @@
           "japanMasterPending",
           "compressMasterUndo",
           "decompressMasterUndo",
-          "previewJapanMaster"
+          "previewJapanMaster",
+          "saveJapanMasterPlan"
         ],
         "imports": [
           "storageState",
@@ -1479,7 +1483,8 @@
           "decompressMasterUndo",
           "japanMasterPending",
           "masterCurrentPage",
-          "previewJapanMaster"
+          "previewJapanMaster",
+          "saveJapanMasterPlan"
         ]
       },
       {
@@ -1528,6 +1533,32 @@
         ],
         "writes": [
           "containerTrackerData"
+        ]
+      },
+      {
+        "id": "onsight-sync",
+        "file": "modules/onsight-sync.js",
+        "owns": [
+          "onsightSyncState",
+          "checkOnsightSync",
+          "renderOnsightSyncStatus"
+        ],
+        "imports": [
+          "auth",
+          "currentDataMode",
+          "db",
+          "doc",
+          "isAdmin",
+          "japanMasterPending",
+          "onSnapshot",
+          "saveJapanMasterPlan",
+          "showAppToast",
+          "storageState"
+        ],
+        "writes": [
+          "onsightSyncState",
+          "checkOnsightSync",
+          "renderOnsightSyncStatus"
         ]
       }
     ]
