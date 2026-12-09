@@ -3,8 +3,20 @@
 export const ONSIGHT_SNAPSHOT_VERSION = 1;
 
 // Snapshot rows back to the row shape JapanMasterImport.fromSource() reads (used by the site).
+export function snapshotRows(snapshot) {
+  if (typeof snapshot?.rowsJson === 'string') {
+    try {
+      const rows = JSON.parse(snapshot.rowsJson);
+      return Array.isArray(rows) ? rows : [];
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(snapshot?.rows) ? snapshot.rows : [];
+}
+
 export function snapshotSource(snapshot) {
-  return (snapshot?.rows || []).map(([code, barcode, name, imgUrl, origin, itemKind, active]) => ({
+  return snapshotRows(snapshot).map(([code, barcode, name, imgUrl, origin, itemKind, active]) => ({
     code,
     primaryBarcode: barcode,
     name,
@@ -16,5 +28,5 @@ export function snapshotSource(snapshot) {
 }
 
 export function snapshotUsable(snapshot) {
-  return !!snapshot && snapshot.version === ONSIGHT_SNAPSHOT_VERSION && snapshot.complete === true && Array.isArray(snapshot.rows) && snapshot.rows.length > 0 && typeof snapshot.revision === 'string';
+  return !!snapshot && snapshot.version === ONSIGHT_SNAPSHOT_VERSION && snapshot.complete === true && snapshotRows(snapshot).length > 0 && typeof snapshot.revision === 'string';
 }

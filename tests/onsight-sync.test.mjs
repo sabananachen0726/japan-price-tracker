@@ -85,7 +85,10 @@ test('ONS-02 full sync keeps only Japan goods with the same rules as the Excel i
   assert.equal(result.japan, 3);
   const snap = store.data.snapshot;
   assert.ok(snapshotUsable(snap));
-  assert.deepEqual(snap.rows.map(r => r[0]), ['AKAF002', 'AKAG001', 'AKAG003']);
+  assert.equal(typeof snap.rowsJson, 'string');
+  assert.deepEqual(JSON.parse(snap.rowsJson).map(r => r[0]), ['AKAF002', 'AKAG001', 'AKAG003']);
+  assert.equal(typeof store.data.state.fieldsJson, 'string');
+  assert.ok(!('fields' in store.data.state), 'no large map field (Firestore index limit)');
   const parsed = JapanMasterImport.fromSource(snapshotSource(snap));
   const byCode = Object.fromEntries(parsed.rows.map(r => [r.code, r]));
   assert.equal(byCode.AKAF002.kind, 'frozen');
@@ -126,7 +129,7 @@ test('ONS-05 call budget: an unfinished first pass saves progress and does not p
   const r = await runSync({client, store, now, log: () => {}, maxFieldCalls: 2});
   assert.equal(r.complete, false);
   assert.equal(store.data.snapshot, undefined);
-  assert.equal(Object.keys(store.data.state.fields).length, 2);
+  assert.equal(Object.keys(JSON.parse(store.data.state.fieldsJson)).length, 2);
   const r2 = await runSync({client, store, now, log: () => {}, maxFieldCalls: 2, recheckPerRun: 0});
   assert.equal(r2.complete, true);
   assert.equal(r2.fetched, 2);
@@ -148,4 +151,11 @@ test('ONS-07 Excel parse and API rows give the same master rows', () => {
   assert.deepEqual(a.stats, b.stats);
   assert.equal(hash('a'), hash('a'));
   assert.notEqual(hash('a'), hash('b'));
+});
+
+test('ONS-08 progress saved in the old map form (first run) is picked up', async () => {
+  const {store, client, now} = setup({store: {state: {fields: {1: {m: '2026-12-01T00:00:00', t: 1, o: 'JAPAN', k: 'Dry', b: ''}}}}});
+  const r = await runSync({client, store, now, log: () => {}, recheckPerRun: 0});
+  assert.equal(r.fetched, 3);
+  assert.equal(r.complete, true);
 });

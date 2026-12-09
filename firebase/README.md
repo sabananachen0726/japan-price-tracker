@@ -53,9 +53,9 @@ from Onsight (`POST /apitokens`, then `GET`), and writes with the Admin SDK:
 
 | Document | Contents | Rules |
 | --- | --- | --- |
-| `app_data/onsight_sync_v1` | Japan rows `[code, barcode, name, imgUrl, origin, itemKind, active]`, `revision`, `syncedAt`, `complete` | read: Admin; write: none (server only) |
+| `app_data/onsight_sync_v1` | `rowsJson` (JSON string of `[code, barcode, name, imgUrl, origin, itemKind, active]` rows; one string avoids nested arrays and index-entry limits), `revision`, `syncedAt`, `complete` | read: Admin; write: none (server only) |
 | `server_private/onsight_token` | Onsight auth token (valid 7 days, reused) | closed |
-| `server_private/onsight_state` | per-product custom-field cache and progress | closed |
+| `server_private/onsight_state` | `fieldsJson`: per-product custom-field cache and progress (one string) | closed |
 
 Custom fields (Place of Production, Item Kind, Barcode) need one call per product,
 so the first pass may take more than one run (Onsight allows 60 calls per minute,

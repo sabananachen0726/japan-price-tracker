@@ -52,7 +52,7 @@ export function sourceRow(p, cached) {
 
 export class OnsightError extends Error {}
 
-export function createClient({http, sleep, log, store, now, minGapMs = 1100}) {
+export function createClient({http, sleep, log, store, now, minGapMs = 1300}) {
   let token = null,
     last = 0,
     remainingDay = Infinity,
@@ -90,7 +90,7 @@ export function createClient({http, sleep, log, store, now, minGapMs = 1100}) {
         continue;
       }
       if (res.status === 429) {
-        const sec = Number(pick(res.json, 'retry_after_seconds')) || 60;
+        const sec = Math.min(300, Number(pick(res.json, 'retry_after_seconds')) || Number(res.headers?.['retry-after']) || 60);
         log('Onsight 用量已滿，等待 ' + sec + ' 秒');
         await sleep(sec * 1000);
         continue;
@@ -121,7 +121,8 @@ export async function runSync({client, store, now, log, maxFieldCalls = 6000, re
   const products = await client.pages('/products?includeInactiveProducts=true&includeOnly=Id,Name,ProductCode,Barcode,PrimaryImage,ImageLocation,Status,ModifiedAt');
   log('Onsight 商品共 ' + products.length + ' 筆');
   const state = (await store.getState()) || {};
-  const cache = state.fields || {};
+  // Stored as one JSON string: a map with thousands of keys exceeds Firestore's index-entry limit.
+  const cache = typeof state.fieldsJson === 'string' ? JSON.parse(state.fieldsJson) : state.fields || {};
   const ids = new Set(products.map(p => String(pick(p, 'id'))));
   for (const id of Object.keys(cache)) if (!ids.has(id)) delete cache[id];
   // Custom fields need one call per product. Unchecked or changed products first,
@@ -157,11 +158,11 @@ export async function runSync({client, store, now, log, maxFieldCalls = 6000, re
       b: f[FIELD.barcode] || ''
     };
     if (fetched % 500 === 0) {
-      await store.setState({fields: cache, updatedAt: new Date(now()).toISOString()});
+      await store.setState({fieldsJson: JSON.stringify(cache), count: Object.keys(cache).length, updatedAt: new Date(now()).toISOString()});
       log('已讀取自訂欄位 ' + fetched + ' 筆');
     }
   }
-  await store.setState({fields: cache, updatedAt: new Date(now()).toISOString()});
+  await store.setState({fieldsJson: JSON.stringify(cache), count: Object.keys(cache).length, updatedAt: new Date(now()).toISOString()});
   const missing = products.filter(p => !cache[String(pick(p, 'id'))]).length;
   const complete = missing === 0;
   log('本次讀取自訂欄位 ' + fetched + ' 筆，尚未讀取 ' + missing + ' 筆');
@@ -184,7 +185,9 @@ export async function runSync({client, store, now, log, maxFieldCalls = 6000, re
     syncedAt: new Date(now()).toISOString(),
     revision,
     complete: true,
-    rows,
+    // JSON string: Firestore cannot store nested arrays, and one string keeps index entries low.
+    rowsJson: JSON.stringify(rows),
+    count: rows.length,
     stats: {total: products.length, japan: parsed.rows.length},
     warnings: parsed.warnings.slice(0, 50)
   };

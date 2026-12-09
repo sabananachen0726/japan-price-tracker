@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 module.exports=({test})=>{
  const base={suppliers:['SilkRoad','Tencho'],products:{'4901071404000':{itemCode:'ACE005',sourceBarcode:'4901071404000',name:'Acecook',kind:'dry',manualFields:{name:true}}},itemToBarcode:{ACE005:'4901071404000'},quotes:[],finalPiContainers:{}};
- const snapshot={version:1,complete:true,revision:'rev00000000000a1',syncedAt:'2026-12-09T19:41:00.000Z',rows:[['ACE005','4901071404000','Acecook 正式名','https://img/1.jpg','JAPAN','Dry',1],['ZZZ001','4901234567894','新凍品','', 'JAPAN','Frozen',1]],stats:{total:5,japan:2},warnings:[]};
+ const snapshot={version:1,complete:true,revision:'rev00000000000a1',syncedAt:'2026-12-09T19:41:00.000Z',rowsJson:JSON.stringify([['ACE005','4901071404000','Acecook 正式名','https://img/1.jpg','JAPAN','Dry',1],['ZZZ001','4901234567894','新凍品','', 'JAPAN','Frozen',1]]),stats:{total:5,japan:2},warnings:[]};
  const store=snap=>({store:{'app_data/main_config':structuredClone(base),'app_data/onsight_sync_v1':snap}});
  const main=s=>s.page.evaluate(()=>window.__store['app_data/main_config']);
  test('ONSIGHT-01','Onsight 同步','Admin 開 LIVE 時自動套用新清單：覆蓋暫時補的名稱、新增品項、留下可復原紀錄',async s=>{

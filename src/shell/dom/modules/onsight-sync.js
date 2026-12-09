@@ -1,5 +1,5 @@
 import { JapanMasterImport } from "../domain/master-import.js";
-import { snapshotSource, snapshotUsable } from "../../../shared/onsight-snapshot.js";
+import { snapshotRows, snapshotSource, snapshotUsable } from "../../../shared/onsight-snapshot.js";
 // shell/dom: onsight-sync. A GitHub Actions job reads Onsight once a day and writes
 // app_data/onsight_sync_v1. An Admin page in LIVE applies a new list through the same
 // path as the Excel master import (same rules, one undoable batch in 主檔匯入紀錄).
@@ -41,10 +41,10 @@ export function register(context) {
       applied = window.appData?.onsightSync;
     let text;
     if (s.error) text = 'Onsight 自動同步：' + s.error;
-    else if (!snap || !Array.isArray(snap.rows)) text = 'Onsight 自動同步：尚未有同步資料（每天約 05:41 自動讀取 Onsight）。';
+    else if (!snap || !snapshotRows(snap).length) text = 'Onsight 自動同步：尚未有同步資料（每天約 05:41 自動讀取 Onsight）。';
     else if (!snapshotUsable(snap)) text = `Onsight 自動同步：最後讀取 ${brisbane(snap.syncedAt)}｜商品資料還在分批讀取，讀完後才會套用。`;
     else {
-      text = `Onsight 自動同步：最後讀取 ${brisbane(snap.syncedAt)}｜日本貨 ${(snap.rows || []).length.toLocaleString()} 款`;
+      text = `Onsight 自動同步：最後讀取 ${brisbane(snap.syncedAt)}｜日本貨 ${snapshotRows(snap).length.toLocaleString()} 款`;
       if (applied && applied.revision === snap.revision) text += `｜已套用（${brisbane(applied.appliedAt)}）`;
       else if (s.noChange === snap.revision) text += '｜主檔已是最新';
       else if (s.busy) text += '｜套用中…';
