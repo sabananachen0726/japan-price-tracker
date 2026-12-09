@@ -48,7 +48,7 @@ full backup restore writes the three documents.
 ## Onsight daily sync (V4.32.0)
 
 `.github/workflows/onsight-sync.yml` runs `scripts/onsight-sync/main.mjs` every day
-at 19:41 UTC (05:41 Brisbane) and on demand from the Actions tab. It only reads
+at 19:41 UTC (05:41 Brisbane), with backup runs at 21:23 and 02:47 UTC, and on demand from the Actions tab. It only reads
 from Onsight (`POST /apitokens`, then `GET`), and writes with the Admin SDK:
 
 | Document | Contents | Rules |

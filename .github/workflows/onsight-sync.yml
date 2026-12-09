@@ -1,9 +1,13 @@
 name: Onsight product sync
 
-# Daily around 05:41 Brisbane (19:41 UTC). Can also be started by hand from the Actions tab.
+# Daily around 05:41 Brisbane (19:41 UTC), with backup runs at 07:23 and 12:47 Brisbane because
+# GitHub sometimes skips scheduled runs. Later runs only read products changed since, so they are cheap.
+# Can also be started by hand from the Actions tab.
 on:
   schedule:
     - cron: '41 19 * * *'
+    - cron: '23 21 * * *'
+    - cron: '47 2 * * *'
   workflow_dispatch:
 
 permissions:
