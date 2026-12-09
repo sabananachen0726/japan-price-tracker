@@ -7,7 +7,7 @@ import {JapanMasterImport} from '../src/shell/dom/domain/master-import.js';
 process.env.ONSIGHT_API_KEY = 'k';
 process.env.ONSIGHT_API_SECRET = 's';
 
-function fakeOnsight({products, fields, pageSize = 2, failFirst401 = false, rateLimitOnce = false}) {
+function fakeOnsight({products, fields, pageSize = 2, failFirst401 = false, rateLimitOnce = false, quotaAfter = Infinity}) {
   const log = [];
   let issued = 0,
     hit401 = !failFirst401,
@@ -24,6 +24,7 @@ function fakeOnsight({products, fields, pageSize = 2, failFirst401 = false, rate
       hit401 = true;
       return {status: 401, headers: {}, json: null};
     }
+    if (log.filter(l => l.startsWith('GET ')).length > quotaAfter) return {status: 429, headers: {}, json: {error: 'Daily rate limit exceeded', retry_after_seconds: 30000}};
     if (!hit429) {
       hit429 = true;
       return {status: 429, headers: {}, json: {retry_after_seconds: 3}};
@@ -158,4 +159,16 @@ test('ONS-08 progress saved in the old map form (first run) is picked up', async
   const r = await runSync({client, store, now, log: () => {}, recheckPerRun: 0});
   assert.equal(r.fetched, 3);
   assert.equal(r.complete, true);
+});
+
+test('ONS-09 daily allowance used up: progress is kept and the run ends without an error', async () => {
+  const s1 = setup({quotaAfter: 3});
+  const r = await runSync({client: s1.client, store: s1.store, now: s1.now, log: () => {}, recheckPerRun: 0});
+  assert.equal(r.complete, false);
+  assert.equal(r.stoppedEarly, true);
+  assert.equal(Object.keys(JSON.parse(s1.store.data.state.fieldsJson)).length, 1);
+  assert.equal(s1.store.data.snapshot, undefined);
+  const s2 = setup({quotaAfter: 0});
+  const r2 = await runSync({client: s2.client, store: s2.store, now: s2.now, log: () => {}});
+  assert.deepEqual([r2.complete, r2.quota], [false, true]);
 });

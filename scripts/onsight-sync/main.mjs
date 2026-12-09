@@ -58,7 +58,7 @@ const client = createClient({http, sleep, log, store, now});
 try {
   const result = await runSync({client, store, now, log});
   const used = client.stats();
-  log('完成：' + JSON.stringify(result) + '｜本次 Onsight 呼叫 ' + used.calls + ' 次');
+  log('完成：' + JSON.stringify(result) + '｜本次 Onsight 呼叫 ' + used.calls + ' 次｜今日剩餘額度 ' + (Number.isFinite(used.remainingDay) ? used.remainingDay : '未知'));
 } catch (err) {
   console.error('[onsight-sync] 失敗：' + (err instanceof OnsightError ? err.message : (err?.message || err)));
   process.exit(1);

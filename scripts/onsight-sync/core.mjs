@@ -51,11 +51,14 @@ export function sourceRow(p, cached) {
 }
 
 export class OnsightError extends Error {}
+// Onsight's daily allowance is used up: not a fault, the next scheduled run continues.
+export class QuotaError extends OnsightError {}
 
 export function createClient({http, sleep, log, store, now, minGapMs = 1300}) {
   let token = null,
     last = 0,
     remainingDay = Infinity,
+    rateLimited = 0,
     calls = 0;
   async function login(force) {
     const saved = force ? null : await store.getToken();
@@ -72,7 +75,7 @@ export function createClient({http, sleep, log, store, now, minGapMs = 1300}) {
     token = pick(res.json, 'token');
     if (!token) throw new OnsightError('Onsight 登入沒有回傳 token');
     await store.setToken({token, issuedAt: new Date(now()).toISOString()});
-    log('已取得新的 Onsight 登入憑證');
+    log('已取得新的 Onsight 登入憑證（' + (force ? '舊憑證被 Onsight 拒絕' : saved ? '舊憑證快到期' : '第一次登入') + '）');
   }
   async function get(path) {
     if (!token) await login(false);
@@ -84,14 +87,22 @@ export function createClient({http, sleep, log, store, now, minGapMs = 1300}) {
       const res = await http('GET', path, {'X-Onsight-AuthToken': token});
       const day = Number(res.headers?.['x-ratelimit-remaining-day']);
       if (Number.isFinite(day)) remainingDay = day;
-      if (res.status === 200) return res.json;
+      if (res.status === 200) {
+        rateLimited = 0;
+        return res.json;
+      }
       if (res.status === 401 && attempt === 0) {
         await login(true);
         continue;
       }
       if (res.status === 429) {
-        const sec = Math.min(300, Number(pick(res.json, 'retry_after_seconds')) || Number(res.headers?.['retry-after']) || 60);
-        log('Onsight 用量已滿，等待 ' + sec + ' 秒');
+        rateLimited++;
+        const body = res.json ? JSON.stringify(res.json) : '';
+        const sec = Number(pick(res.json, 'retry_after_seconds')) || Number(res.headers?.['retry-after']) || 60;
+        if (rateLimited === 1 && body) log('Onsight 用量限制回應：' + body.slice(0, 200));
+        // A long wait, a daily-limit message or repeated refusals mean today's allowance is gone.
+        if (sec > 120 || /day|daily|24/i.test(body) || attempt >= 2) throw new QuotaError('Onsight 今天的查詢額度已用完');
+        log('Onsight 每分鐘用量已滿，等待 ' + sec + ' 秒');
         await sleep(sec * 1000);
         continue;
       }
@@ -118,7 +129,14 @@ export function createClient({http, sleep, log, store, now, minGapMs = 1300}) {
 }
 
 export async function runSync({client, store, now, log, maxFieldCalls = 6000, recheckPerRun = 300, keepDayCalls = 1500}) {
-  const products = await client.pages('/products?includeInactiveProducts=true&includeOnly=Id,Name,ProductCode,Barcode,PrimaryImage,ImageLocation,Status,ModifiedAt');
+  let products;
+  try {
+    products = await client.pages('/products?includeInactiveProducts=true&includeOnly=Id,Name,ProductCode,Barcode,PrimaryImage,ImageLocation,Status,ModifiedAt');
+  } catch (err) {
+    if (!(err instanceof QuotaError)) throw err;
+    log('Onsight 今天的查詢額度已用完，這次先不讀，下次排程再試');
+    return {complete: false, quota: true, products: 0, fetched: 0};
+  }
   log('Onsight 商品共 ' + products.length + ' 筆');
   const state = (await store.getState()) || {};
   // Stored as one JSON string: a map with thousands of keys exceeds Firestore's index-entry limit.
@@ -146,7 +164,15 @@ export async function runSync({client, store, now, log, maxFieldCalls = 6000, re
       break;
     }
     const id = String(pick(p, 'id'));
-    const list = await client.pages('/products/' + encodeURIComponent(id) + '/customfields?includeOnly=Name,Value');
+    let list;
+    try {
+      list = await client.pages('/products/' + encodeURIComponent(id) + '/customfields?includeOnly=Name,Value');
+    } catch (err) {
+      if (!(err instanceof QuotaError)) throw err;
+      log('Onsight 今天的查詢額度已用完，已讀的進度先存起來，下次排程接著讀');
+      stoppedEarly = true;
+      break;
+    }
     fetched++;
     const f = readFields(list);
     for (const k of Object.keys(f)) seenNames.add(k);
