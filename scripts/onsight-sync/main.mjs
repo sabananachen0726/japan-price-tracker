@@ -3,7 +3,7 @@
 //   ONSIGHT_API_KEY, ONSIGHT_API_SECRET, FIREBASE_SERVICE_ACCOUNT (service account JSON)
 import {initializeApp, cert} from 'firebase-admin/app';
 import {getFirestore} from 'firebase-admin/firestore';
-import {createClient, runSync, OnsightError} from './core.mjs';
+import {createClient, runSync, budgetFor, OnsightError} from './core.mjs';
 
 const BASE = 'https://publicapiv5.onsightapp.com';
 const log = msg => console.log('[onsight-sync] ' + msg);
@@ -54,9 +54,11 @@ async function http(method, path, headers = {}, body) {
 
 const now = () => Date.now();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const client = createClient({http, sleep, log, store, now});
+const budget = budgetFor(now());
+log((budget.weekend ? '週末' : '平日') + '模式：每分鐘最多 ' + Math.floor(60000 / budget.minGapMs) + ' 次，今天最多 ' + budget.dayCalls + ' 次，Onsight 剩餘額度低於 ' + budget.keepDayCalls + ' 就停');
+const client = createClient({http, sleep, log, store, now, minGapMs: budget.minGapMs});
 try {
-  const result = await runSync({client, store, now, log});
+  const result = await runSync({client, store, now, log, budget});
   const used = client.stats();
   log('完成：' + JSON.stringify(result) + '｜本次 Onsight 呼叫 ' + used.calls + ' 次｜今日剩餘額度 ' + (Number.isFinite(used.remainingDay) ? used.remainingDay : '未知'));
 } catch (err) {

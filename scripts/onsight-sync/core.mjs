@@ -50,11 +50,23 @@ export function sourceRow(p, cached) {
   };
 }
 
+// The Onsight allowance (60 a minute, 10,000 a day) is shared with the company's other software.
+// Weekdays: at most 10 calls a minute and 1,500 a day, stop when under 5,000 remain.
+// Weekends (Brisbane Sat/Sun): 20 a minute, 4,000 a day, stop when under 4,000 remain.
+export function brisbaneDay(ms) {
+  const d = new Date(ms + 10 * 3600000);
+  return {date: d.toISOString().slice(0, 10), weekend: d.getUTCDay() === 0 || d.getUTCDay() === 6};
+}
+export function budgetFor(ms) {
+  const {weekend} = brisbaneDay(ms);
+  return weekend ? {dayCalls: 4000, minGapMs: 3000, keepDayCalls: 4000, weekend} : {dayCalls: 1500, minGapMs: 6000, keepDayCalls: 5000, weekend};
+}
+
 export class OnsightError extends Error {}
 // Onsight's daily allowance is used up: not a fault, the next scheduled run continues.
 export class QuotaError extends OnsightError {}
 
-export function createClient({http, sleep, log, store, now, minGapMs = 1300}) {
+export function createClient({http, sleep, log, store, now, minGapMs = 6000}) {
   let token = null,
     last = 0,
     remainingDay = Infinity,
@@ -128,19 +140,33 @@ export function createClient({http, sleep, log, store, now, minGapMs = 1300}) {
   };
 }
 
-export async function runSync({client, store, now, log, maxFieldCalls = 6000, recheckPerRun = 300, keepDayCalls = 1500}) {
+export async function runSync({client, store, now, log, budget = budgetFor(now()), recheckPerRun = 300}) {
+  const state = (await store.getState()) || {};
+  // Stored as one JSON string: a map with thousands of keys exceeds Firestore's index-entry limit.
+  const cache = typeof state.fieldsJson === 'string' ? JSON.parse(state.fieldsJson) : state.fields || {};
+  const today = brisbaneDay(now()).date;
+  const usedBefore = state.usage?.date === today ? Number(state.usage.calls) || 0 : 0;
+  const usedToday = () => usedBefore + client.stats().calls;
+  if (state.doneDate === today) {
+    log('今天已經同步完成，這次不再讀取 Onsight');
+    return {complete: true, skipped: true, products: 0, fetched: 0};
+  }
+  // Listing all products alone costs about one call per 100 products: not worth starting near the cap.
+  if (usedBefore >= budget.dayCalls * 0.9) {
+    log('今天的同步用量（' + usedBefore + ' 次）已達上限，留給其他軟體使用');
+    return {complete: false, budget: true, products: 0, fetched: 0};
+  }
+  const saveState = extra => store.setState({...extra, fieldsJson: JSON.stringify(cache), count: Object.keys(cache).length, usage: {date: today, calls: usedToday()}, updatedAt: new Date(now()).toISOString()});
   let products;
   try {
     products = await client.pages('/products?includeInactiveProducts=true&includeOnly=Id,Name,ProductCode,Barcode,PrimaryImage,ImageLocation,Status,ModifiedAt');
   } catch (err) {
     if (!(err instanceof QuotaError)) throw err;
-    log('Onsight 今天的查詢額度已用完，這次先不讀，下次排程再試');
+    log('Onsight 額度不足，這次先不讀，下次排程再試');
+    await saveState({doneDate: state.doneDate || ''});
     return {complete: false, quota: true, products: 0, fetched: 0};
   }
   log('Onsight 商品共 ' + products.length + ' 筆');
-  const state = (await store.getState()) || {};
-  // Stored as one JSON string: a map with thousands of keys exceeds Firestore's index-entry limit.
-  const cache = typeof state.fieldsJson === 'string' ? JSON.parse(state.fieldsJson) : state.fields || {};
   const ids = new Set(products.map(p => String(pick(p, 'id'))));
   for (const id of Object.keys(cache)) if (!ids.has(id)) delete cache[id];
   // Custom fields need one call per product. Unchecked or changed products first,
@@ -159,7 +185,7 @@ export async function runSync({client, store, now, log, maxFieldCalls = 6000, re
   let fetched = 0,
     stoppedEarly = false;
   for (const p of queue) {
-    if (fetched >= maxFieldCalls || client.stats().remainingDay < keepDayCalls) {
+    if (usedToday() + 1 > budget.dayCalls || client.stats().remainingDay < budget.keepDayCalls) {
       stoppedEarly = true;
       break;
     }
@@ -184,13 +210,13 @@ export async function runSync({client, store, now, log, maxFieldCalls = 6000, re
       b: f[FIELD.barcode] || ''
     };
     if (fetched % 500 === 0) {
-      await store.setState({fieldsJson: JSON.stringify(cache), count: Object.keys(cache).length, updatedAt: new Date(now()).toISOString()});
+      await saveState({doneDate: state.doneDate || ''});
       log('已讀取自訂欄位 ' + fetched + ' 筆');
     }
   }
-  await store.setState({fieldsJson: JSON.stringify(cache), count: Object.keys(cache).length, updatedAt: new Date(now()).toISOString()});
   const missing = products.filter(p => !cache[String(pick(p, 'id'))]).length;
   const complete = missing === 0;
+  await saveState({doneDate: complete ? today : state.doneDate || ''});
   log('本次讀取自訂欄位 ' + fetched + ' 筆，尚未讀取 ' + missing + ' 筆');
   const withOrigin = products.filter(p => cache[String(pick(p, 'id'))]?.o).length;
   // A renamed custom field would silently drop every product; stop and say which names exist.

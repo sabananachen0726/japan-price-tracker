@@ -58,8 +58,12 @@ from Onsight (`POST /apitokens`, then `GET`), and writes with the Admin SDK:
 | `server_private/onsight_state` | `fieldsJson`: per-product custom-field cache and progress (one string) | closed |
 
 Custom fields (Place of Production, Item Kind, Barcode) need one call per product,
-so the first pass may take more than one run (Onsight allows 60 calls per minute,
-10,000 per day; the job keeps 1,500 a day in reserve). Only a complete list is
+so the first pass takes several days. The Onsight allowance (60 calls a minute,
+10,000 a day, rolling) is shared with the company's other software, so the job is
+deliberately gentle: weekdays 10 calls a minute and at most 1,500 a day (stops when
+fewer than 5,000 remain); weekends 20 a minute and 4,000 a day (stops under 4,000).
+Daily use is tracked in `onsight_state.usage`; once a day's sync is complete the
+backup runs make no Onsight calls. Only a complete list is
 published. An Admin page in LIVE applies a new `revision` through the same path as
 the Excel import and records an undoable batch.
 
