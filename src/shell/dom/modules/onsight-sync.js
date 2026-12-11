@@ -41,7 +41,7 @@ export function register(context) {
       applied = window.appData?.onsightSync;
     let text;
     if (s.error) text = 'Onsight 自動同步：' + s.error;
-    else if (!snap || !snapshotRows(snap).length) text = 'Onsight 自動同步：尚未有同步資料（每天約 05:41 自動讀取 Onsight）。';
+    else if (!snap || !snapshotRows(snap).length) text = 'Onsight 自動同步：尚未有同步資料（每天約 05:41 讀取 Onsight 有變動的商品）。';
     else if (!snapshotUsable(snap)) text = `Onsight 自動同步：最後讀取 ${brisbane(snap.syncedAt)}｜商品資料還在分批讀取，讀完後才會套用。`;
     else {
       text = `Onsight 自動同步：最後讀取 ${brisbane(snap.syncedAt)}｜日本貨 ${snapshotRows(snap).length.toLocaleString()} 款`;

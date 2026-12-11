@@ -45,29 +45,35 @@ Rollout order (the site works in v1 until step 3):
 To roll back before step 3, publish the previous rules again. After step 3, a
 full backup restore writes the three documents.
 
-## Onsight daily sync (V4.32.0)
+## Onsight daily sync (V4.34.0)
 
-`.github/workflows/onsight-sync.yml` runs `scripts/onsight-sync/main.mjs` every day
-at 19:41 UTC (05:41 Brisbane), with backup runs at 21:23 and 02:47 UTC, and on demand from the Actions tab. It only reads
-from Onsight (`POST /apitokens`, then `GET`), and writes with the Admin SDK:
+`.github/workflows/onsight-sync.yml` runs `scripts/onsight-sync/main.mjs` at 19:41 UTC
+(05:41 Brisbane) with one backup at 21:23 UTC, and on demand. The company's Onsight
+allowance (60 calls a rolling minute, 10,000 a rolling 24 hours, refused calls included)
+is shared by every integration, so the job follows the rules at the top of
+`scripts/onsight-sync/core.mjs`:
+
+- allow list: only `POST /apitokens`, `GET /products?…`, `GET /products/{id}/customfields?…`
+- weekdays read only products changed since the last run (`modifiedAfter`); a full list
+  (about 116 pages of 50) once a week on Sunday
+- custom fields only for products new since the first full list (at most 20 a run);
+  existing products take origin/kind from the site's master (last Excel import)
+- one request at a time, 2 s apart; token reused up to 6 days; one re-login per run
+- any 429 stops the run at once, no retry, and blocks calls until Onsight's wait
+  (or 30 minutes) has passed; Remaining-Day < 4,000 → listing only, < 2,000 → stop
+- own cap: 200 calls in any rolling 24 hours (Sabrina, 11 Dec 2026). Expected use:
+  about 2–15 calls a day, about 120 on Sundays
+- each run logs its calls, the rolling 24-hour total and Remaining-Day
 
 | Document | Contents | Rules |
 | --- | --- | --- |
-| `app_data/onsight_sync_v1` | `rowsJson` (JSON string of `[code, barcode, name, imgUrl, origin, itemKind, active]` rows; one string avoids nested arrays and index-entry limits), `revision`, `syncedAt`, `complete` | read: Admin; write: none (server only) |
-| `server_private/onsight_token` | Onsight auth token (valid 7 days, reused) | closed |
-| `server_private/onsight_state` | `fieldsJson`: per-product custom-field cache and progress (one string) | closed |
+| `app_data/onsight_sync_v1` | `rowsJson` (JSON string of `[code, barcode, name, imgUrl, origin, itemKind, active]`), `revision`, `syncedAt`, `complete` | read: Admin; write: none (server only) |
+| `server_private/onsight_token` | Onsight auth token | closed |
+| `server_private/onsight_state` | `knownJson` (what is known per product), cursor, call log, wait-until | closed |
 
-Custom fields (Place of Production, Item Kind, Barcode) need one call per product,
-so the first pass takes several days. The Onsight allowance (60 calls a minute,
-10,000 a day, rolling) is shared with the company's other software, so the job is
-deliberately gentle: weekdays 10 calls a minute and at most 1,500 a day (stops when
-fewer than 5,000 remain); weekends 20 a minute and 4,000 a day (stops under 4,000).
-Daily use is tracked in `onsight_state.usage`; once a day's sync is complete the
-backup runs make no Onsight calls. Only a complete list is
-published. An Admin page in LIVE applies a new `revision` through the same path as
-the Excel import and records an undoable batch.
+The job reads `app_data/main_config` (never writes it). An Admin page in LIVE applies a
+new `revision` through the same path as the Excel import, with an undoable batch.
 
-GitHub secrets: `ONSIGHT_API_KEY`, `ONSIGHT_API_SECRET`, `FIREBASE_SERVICE_ACCOUNT`
-(the whole service-account JSON from Firebase Console → Project settings →
-Service accounts). Without them the job exits without doing anything.
-Publish `firestore.rules` so Admins can read `onsight_sync_v1`.
+GitHub secrets: `ONSIGHT_API_KEY`, `ONSIGHT_API_SECRET`, `FIREBASE_SERVICE_ACCOUNT`.
+Any change that alters how many calls the job makes must be reported to Sabrina and
+approved before it goes live.

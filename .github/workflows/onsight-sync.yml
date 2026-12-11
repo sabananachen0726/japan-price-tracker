@@ -1,13 +1,13 @@
 name: Onsight product sync
 
-# Daily around 05:41 Brisbane (19:41 UTC), with backup runs at 07:23 and 12:47 Brisbane because
-# GitHub sometimes skips scheduled runs. Later runs only read products changed since, so they are cheap.
-# Can also be started by hand from the Actions tab.
+# Once a day at 05:41 Brisbane (19:41 UTC) with one backup at 07:23 (21:23 UTC) in case GitHub
+# skips a schedule; the backup makes no Onsight call when the day's sync already finished.
+# Minutes avoid :x0 and :x5, when the company's other Onsight integrations run.
+# The Onsight allowance is shared: see the rules at the top of scripts/onsight-sync/core.mjs.
 on:
   schedule:
     - cron: '41 19 * * *'
     - cron: '23 21 * * *'
-    - cron: '47 2 * * *'
   workflow_dispatch:
 
 permissions:
@@ -20,7 +20,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

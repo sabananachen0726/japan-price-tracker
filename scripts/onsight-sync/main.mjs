@@ -3,7 +3,7 @@
 //   ONSIGHT_API_KEY, ONSIGHT_API_SECRET, FIREBASE_SERVICE_ACCOUNT (service account JSON)
 import {initializeApp, cert} from 'firebase-admin/app';
 import {getFirestore} from 'firebase-admin/firestore';
-import {createClient, runSync, budgetFor, OnsightError} from './core.mjs';
+import {createClient, runSync, loadState, CAP_24H} from './core.mjs';
 
 const BASE = 'https://publicapiv5.onsightapp.com';
 const log = msg => console.log('[onsight-sync] ' + msg);
@@ -54,14 +54,14 @@ async function http(method, path, headers = {}, body) {
 
 const now = () => Date.now();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const budget = budgetFor(now());
-log((budget.weekend ? '週末' : '平日') + '模式：每分鐘最多 ' + Math.floor(60000 / budget.minGapMs) + ' 次，今天最多 ' + budget.dayCalls + ' 次，Onsight 剩餘額度低於 ' + budget.keepDayCalls + ' 就停');
-const client = createClient({http, sleep, log, store, now, minGapMs: budget.minGapMs});
 try {
-  const result = await runSync({client, store, now, log, budget});
-  const used = client.stats();
-  log('完成：' + JSON.stringify(result) + '｜本次 Onsight 呼叫 ' + used.calls + ' 次｜今日剩餘額度 ' + (Number.isFinite(used.remainingDay) ? used.remainingDay : '未知'));
+  const state = loadState(await store.getState());
+  const master = await read(db.doc('app_data/main_config')); // read only
+  const client = createClient({http, sleep, log, store, now, state});
+  const result = await runSync({client, store, state, now, log, master});
+  log('本輪呼叫 ' + result.calls + ' 次｜最近 24 小時合計 ' + result.used24h + ' / ' + CAP_24H + ' 次｜Onsight 剩餘額度 ' + (Number.isFinite(client.stats().remaining) ? client.stats().remaining : '本輪未取得'));
+  log('結果：' + JSON.stringify({full: result.full, listed: result.listed, fieldReads: result.fieldReads, unchecked: result.unchecked ?? null, japan: result.japan ?? null, published: result.published, stop: result.stop || null}));
 } catch (err) {
-  console.error('[onsight-sync] 失敗：' + (err instanceof OnsightError ? err.message : (err?.message || err)));
+  console.error('[onsight-sync] 失敗：' + (err?.message || err));
   process.exit(1);
 }

@@ -1,11 +1,37 @@
-// Onsight → Japan Price Tracker sync (read-only against Onsight).
-// Runs in GitHub Actions. Only GET requests go to Onsight, plus POST /apitokens to log in.
+// Onsight → Japan Price Tracker sync. Runs in GitHub Actions; read-only against Onsight.
+//
+// The Onsight allowance (60 calls per rolling minute, 10,000 per rolling 24 hours, 429s
+// included) is shared by every company integration. Rules this file enforces:
+//  - only the paths in ALLOWED are ever requested; nothing is written to Onsight
+//  - products are listed 50 a page and, except for the weekly full list, only those
+//    changed since the last run (modifiedAfter)
+//  - custom fields (one call per product) are read only for products that are new to us
+//  - one request at a time, at least MIN_GAP_MS apart
+//  - token reused until near its 7-day expiry; at most one re-login per run
+//  - any 429: stop at once, no retry; no call at all until the wait Onsight gave (or 30 min)
+//  - Remaining-Day under 4,000: listing only; under 2,000: stop
+//  - our own cap: CAP_24H calls in any rolling 24 hours (Sabrina's decision, 11 Dec 2026)
 // Logs carry counts only: the repository is public, so its Actions logs are too.
 import {JapanMasterImport} from '../../src/shell/dom/domain/master-import.js';
 import {ONSIGHT_SNAPSHOT_VERSION} from '../../src/shared/onsight-snapshot.js';
 export {snapshotSource} from '../../src/shared/onsight-snapshot.js';
 
+export const CAP_24H = 200;
+export const MIN_GAP_MS = 2000;
+export const ESSENTIAL_BELOW = 4000;
+export const STOP_BELOW = 2000;
+export const NEW_FIELD_READS_PER_RUN = 20;
+export const FULL_LIST_RESERVE = 130; // about 116 pages for ~5,800 products, plus margin
 const DAY = 86400000;
+const DEFAULT_BLOCK_MS = 30 * 60000;
+const LIST_FIELDS = 'Id,Name,ProductCode,Barcode,PrimaryImage,ImageLocation,Status,ModifiedAt';
+
+export const ALLOWED = [
+  ['POST', /^\/apitokens$/],
+  ['GET', /^\/products\?[^/]*$/],
+  ['GET', /^\/products\/\d+\/customfields\?[^/]*$/]
+];
+export const allowed = (method, path) => ALLOWED.some(([m, re]) => m === method && re.test(path));
 
 // Custom field names as they appear in Onsight; the Excel export adds " Value".
 const fieldKey = name => String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase().replace(/ value$/, '');
@@ -13,7 +39,7 @@ export const FIELD = {origin: 'place of production', kind: 'item kind', barcode:
 
 // Onsight documents camelCase properties but its own examples answer in PascalCase.
 export const pick = (obj, name) => {
-  if (!obj) return undefined;
+  if (!obj || typeof obj !== 'object') return undefined;
   if (name in obj) return obj[name];
   const want = name.toLowerCase();
   for (const k of Object.keys(obj)) if (k.toLowerCase() === want) return obj[k];
@@ -36,52 +62,77 @@ export function imageUrl(p) {
   return base + (base.endsWith('/') ? '' : '/') + pick(p, 'id') + '/' + file;
 }
 
-// API product + its cached custom fields → the row shape JapanMasterImport.row() reads.
-export function sourceRow(p, cached) {
+// API product + known custom fields → the row shape JapanMasterImport.row() reads.
+export function sourceRow(p, known) {
   return {
     code: String(pick(p, 'productCode') ?? '').trim(),
     primaryBarcode: pick(p, 'barcode'),
-    fallbackBarcode: cached?.b || '',
+    fallbackBarcode: known?.b || '',
     name: pick(p, 'name'),
     imgUrl: imageUrl(p),
-    origin: cached?.o || '',
-    itemKind: cached?.k || '',
+    origin: known?.o || '',
+    itemKind: known?.k || '',
     isActive: pick(p, 'status')
   };
 }
 
-// The Onsight allowance (60 a minute, 10,000 a day) is shared with the company's other software.
-// Weekdays: at most 10 calls a minute and 1,500 a day, stop when under 5,000 remain.
-// Weekends (Brisbane Sat/Sun): 20 a minute, 4,000 a day, stop when under 4,000 remain.
 export function brisbaneDay(ms) {
   const d = new Date(ms + 10 * 3600000);
-  return {date: d.toISOString().slice(0, 10), weekend: d.getUTCDay() === 0 || d.getUTCDay() === 6};
+  return {date: d.toISOString().slice(0, 10), weekday: d.getUTCDay()};
 }
-export function budgetFor(ms) {
-  const {weekend} = brisbaneDay(ms);
-  return weekend ? {dayCalls: 4000, minGapMs: 3000, keepDayCalls: 4000, weekend} : {dayCalls: 1500, minGapMs: 6000, keepDayCalls: 5000, weekend};
-}
+// Onsight accepts 'YYYY-MM-DDTHH:MM:SS' in UTC.
+export const onsightTime = ms => new Date(ms).toISOString().slice(0, 19);
 
 export class OnsightError extends Error {}
-// Onsight's daily allowance is used up: not a fault, the next scheduled run continues.
-export class QuotaError extends OnsightError {}
+// A planned stop (limit reached, told to wait): progress is kept and the run ends normally.
+export class StopError extends OnsightError {
+  constructor(message, {blockedUntil = 0} = {}) {
+    super(message);
+    this.blockedUntil = blockedUntil;
+  }
+}
 
-export function createClient({http, sleep, log, store, now, minGapMs = 6000}) {
+// Rolling 24-hour call log: [[minuteEpoch, count], ...].
+export function usage24h(log, nowMs) {
+  const from = Math.floor((nowMs - DAY) / 60000);
+  return (log || []).filter(([m]) => m > from).reduce((sum, [, n]) => sum + n, 0);
+}
+function recordCall(log, nowMs) {
+  const m = Math.floor(nowMs / 60000),
+    from = Math.floor((nowMs - DAY) / 60000);
+  const out = (log || []).filter(([x]) => x > from);
+  const last = out[out.length - 1];
+  if (last && last[0] === m) last[1]++;
+  else out.push([m, 1]);
+  return out;
+}
+
+export function retryAfterMs(res) {
+  const sec = Number(pick(pick(res.json, 'error'), 'retry_after_seconds')) || Number(pick(res.json, 'retry_after_seconds')) || Number(res.headers?.['retry-after']);
+  return Number.isFinite(sec) && sec > 0 ? sec * 1000 : DEFAULT_BLOCK_MS;
+}
+
+export function createClient({http, sleep, log, store, now, state, minGapMs = MIN_GAP_MS, cap = CAP_24H}) {
   let token = null,
     last = 0,
-    remainingDay = Infinity,
-    rateLimited = 0,
-    calls = 0;
+    relogged = false,
+    calls = 0,
+    remaining = Infinity; // only what Onsight said during this run
+  async function send(method, path, headers, body) {
+    if (!allowed(method, path)) throw new OnsightError('已擋下不在允許清單上的請求：' + method + ' ' + path.split('?')[0]);
+    return http(method, path, headers, body);
+  }
   async function login(force) {
     const saved = force ? null : await store.getToken();
     if (saved?.token && now() - Date.parse(saved.issuedAt) < 6 * DAY) {
       token = saved.token;
       return;
     }
-    const res = await http('POST', '/apitokens', {}, {
+    const res = await send('POST', '/apitokens', {}, {
       ApiKey: process.env.ONSIGHT_API_KEY,
       ApiSecret: process.env.ONSIGHT_API_SECRET
     });
+    if (res.status === 429) throw new StopError('Onsight 要求暫停呼叫（登入時）', {blockedUntil: now() + retryAfterMs(res)});
     if (res.status === 401) throw new OnsightError('Onsight 拒絕登入：API Key 或 Secret 不正確');
     if (res.status !== 201 && res.status !== 200) throw new OnsightError('Onsight 登入失敗（HTTP ' + res.status + '）');
     token = pick(res.json, 'token');
@@ -89,163 +140,193 @@ export function createClient({http, sleep, log, store, now, minGapMs = 6000}) {
     await store.setToken({token, issuedAt: new Date(now()).toISOString()});
     log('已取得新的 Onsight 登入憑證（' + (force ? '舊憑證被 Onsight 拒絕' : saved ? '舊憑證快到期' : '第一次登入') + '）');
   }
-  async function get(path) {
+  async function get(path, {essential = false} = {}) {
+    if (remaining < STOP_BELOW) throw new StopError('Onsight 剩餘額度低於 ' + STOP_BELOW + '，整輪停止');
+    if (!essential && remaining < ESSENTIAL_BELOW) throw new StopError('Onsight 剩餘額度低於 ' + ESSENTIAL_BELOW + '，只做必要的部分');
+    if (usage24h(state.callLog, now()) >= cap) throw new StopError('已達 Japan-Price-Tracker 的 24 小時上限（' + cap + ' 次）');
     if (!token) await login(false);
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const wait = last + minGapMs - now();
-      if (wait > 0) await sleep(wait);
-      last = now();
-      calls++;
-      const res = await http('GET', path, {'X-Onsight-AuthToken': token});
-      const day = Number(res.headers?.['x-ratelimit-remaining-day']);
-      if (Number.isFinite(day)) remainingDay = day;
-      if (res.status === 200) {
-        rateLimited = 0;
-        return res.json;
-      }
-      if (res.status === 401 && attempt === 0) {
-        await login(true);
-        continue;
-      }
-      if (res.status === 429) {
-        rateLimited++;
-        const body = res.json ? JSON.stringify(res.json) : '';
-        const sec = Number(pick(res.json, 'retry_after_seconds')) || Number(res.headers?.['retry-after']) || 60;
-        if (rateLimited === 1 && body) log('Onsight 用量限制回應：' + body.slice(0, 200));
-        // A long wait, a daily-limit message or repeated refusals mean today's allowance is gone.
-        if (sec > 120 || /day|daily|24/i.test(body) || attempt >= 2) throw new QuotaError('Onsight 今天的查詢額度已用完');
-        log('Onsight 每分鐘用量已滿，等待 ' + sec + ' 秒');
-        await sleep(sec * 1000);
-        continue;
-      }
-      throw new OnsightError('Onsight 讀取失敗（HTTP ' + res.status + '）');
+    const wait = last + minGapMs - now();
+    if (wait > 0) await sleep(wait);
+    last = now();
+    calls++;
+    state.callLog = recordCall(state.callLog, now()); // 429s count too
+    const res = await send('GET', path, {'X-Onsight-AuthToken': token});
+    const day = Number(res.headers?.['x-ratelimit-remaining-day']);
+    if (Number.isFinite(day)) remaining = state.lastRemaining = day;
+    if (res.status === 200) return res.json;
+    if (res.status === 429) {
+      const ms = retryAfterMs(res);
+      throw new StopError('Onsight 回覆用量已滿（HTTP 429），立即停止，' + Math.ceil(ms / 60000) + ' 分鐘內不再呼叫', {blockedUntil: now() + ms});
     }
-    throw new OnsightError('Onsight 多次重試仍失敗');
+    if (res.status === 401 && !relogged) {
+      relogged = true;
+      await login(true);
+      return get(path, {essential});
+    }
+    throw new OnsightError('Onsight 讀取失敗（HTTP ' + res.status + '）');
   }
-  async function pages(path) {
-    const out = [];
+  // Pages one by one; onPage keeps what arrived before any stop.
+  async function pages(path, onPage, opts) {
     for (let page = 0; ; page++) {
-      const sep = path.includes('?') ? '&' : '?',
-        body = await get(path + sep + 'page=' + page);
+      const body = await get(path + (path.includes('?') ? '&' : '?') + 'page=' + page, opts);
       const results = pick(body, 'results') || [];
-      out.push(...results);
+      await onPage(results);
       const total = Number(pick(body, 'totalPage'));
-      if (!results.length || !Number.isFinite(total) || page + 1 >= total) return out;
+      if (!results.length || !Number.isFinite(total) || page + 1 >= total) return;
     }
   }
-  return {
-    get,
-    pages,
-    stats: () => ({calls, remainingDay})
-  };
+  return {get, pages, stats: () => ({calls, remaining})};
 }
 
-export async function runSync({client, store, now, log, budget = budgetFor(now()), recheckPerRun = 300}) {
-  const state = (await store.getState()) || {};
-  // Stored as one JSON string: a map with thousands of keys exceeds Firestore's index-entry limit.
-  const cache = typeof state.fieldsJson === 'string' ? JSON.parse(state.fieldsJson) : state.fields || {};
+// Products we know: id → {j: 1 Japan | 0 not | null unchecked, m, c, b, n, i, a, o, k, fb}.
+function loadKnown(state) {
+  if (typeof state.knownJson === 'string') return JSON.parse(state.knownJson);
+  const known = {};
+  // v1 progress: custom fields already read for ~3,800 products.
+  const old = typeof state.fieldsJson === 'string' ? JSON.parse(state.fieldsJson) : state.fields || {};
+  for (const [id, f] of Object.entries(old)) known[id] = JapanMasterImport.isJapan(f.o) ? {j: 1, o: f.o, k: f.k || '', fb: f.b || ''} : {j: 0};
+  return known;
+}
+
+// Japanese products already in the site's master (from the Excel imports): no custom-field reads needed.
+export function masterIndex(main) {
+  const japan = new Set((main?.masterJapanCodes || []).map(c => JapanMasterImport.norm(c)));
+  const out = new Map();
+  for (const p of Object.values(main?.products || {})) {
+    const code = JapanMasterImport.norm(p?.itemCode);
+    if (!code) continue;
+    if (japan.has(code) || JapanMasterImport.isJapan(p.placeOfProduction)) out.set(code, {o: p.placeOfProduction || 'JAPAN', k: p.itemKind || (p.kind === 'frozen' ? 'Frozen' : p.kind === 'dry' ? 'Dry' : '')});
+  }
+  return out;
+}
+
+// Firestore cannot hold arrays of arrays, so callLog is stored flat.
+export function loadState(raw) {
+  const s = {...(raw || {})};
+  if (Array.isArray(s.callLog) && s.callLog.length && !Array.isArray(s.callLog[0])) {
+    const pairs = [];
+    for (let i = 0; i + 1 < s.callLog.length; i += 2) pairs.push([s.callLog[i], s.callLog[i + 1]]);
+    s.callLog = pairs;
+  }
+  return s;
+}
+
+export async function runSync({client, store, state, now, log, master, cap = CAP_24H}) {
   const today = brisbaneDay(now()).date;
-  const usedBefore = state.usage?.date === today ? Number(state.usage.calls) || 0 : 0;
-  const usedToday = () => usedBefore + client.stats().calls;
+  const known = loadKnown(state);
+  const result = {calls: 0, listed: 0, fieldReads: 0, full: false, published: false, stop: ''};
+  const save = () => store.setState({
+    v: 2,
+    knownJson: JSON.stringify(known),
+    count: Object.keys(known).length,
+    baselineDone: !!state.baselineDone,
+    cursor: state.cursor || '',
+    lastFullAt: state.lastFullAt || 0,
+    blockedUntil: state.blockedUntil || 0,
+    callLog: (state.callLog || []).flat(),
+    lastRemaining: Number.isFinite(state.lastRemaining) ? state.lastRemaining : null,
+    doneDate: state.doneDate || '',
+    updatedAt: new Date(now()).toISOString()
+  });
+  const stopped = err => {
+    if (!(err instanceof StopError)) throw err;
+    result.stop = err.message;
+    if (err.blockedUntil) state.blockedUntil = err.blockedUntil;
+    log(err.message);
+  };
+  if ((state.blockedUntil || 0) > now()) {
+    log('Onsight 要求的等待時間還沒到（' + new Date(state.blockedUntil).toISOString() + ' UTC），這次完全不呼叫');
+    return {...result, stop: 'blocked', used24h: usage24h(state.callLog, now())};
+  }
   if (state.doneDate === today) {
-    log('今天已經同步完成，這次不再讀取 Onsight');
-    return {complete: true, skipped: true, products: 0, fetched: 0};
+    log('今天已經同步完成，這次不呼叫 Onsight');
+    return {...result, stop: 'done', used24h: usage24h(state.callLog, now())};
   }
-  // Listing all products alone costs about one call per 100 products: not worth starting near the cap.
-  if (usedBefore >= budget.dayCalls * 0.9) {
-    log('今天的同步用量（' + usedBefore + ' 次）已達上限，留給其他軟體使用');
-    return {complete: false, budget: true, products: 0, fetched: 0};
+  const masterJapan = masterIndex(master);
+  const used = usage24h(state.callLog, now());
+  let full = !state.baselineDone || now() - (state.lastFullAt || 0) > 8 * DAY || (brisbaneDay(now()).weekday === 0 && brisbaneDay(state.lastFullAt || 0).date !== today);
+  if (full && state.baselineDone && cap - used < FULL_LIST_RESERVE) {
+    full = false;
+    log('24 小時額度不夠做完整列表，這次只讀有變動的商品');
   }
-  const saveState = extra => store.setState({...extra, fieldsJson: JSON.stringify(cache), count: Object.keys(cache).length, usage: {date: today, calls: usedToday()}, updatedAt: new Date(now()).toISOString()});
-  let products;
+  result.full = full;
+  const startedAt = now();
+  const seen = new Set();
+  let listed = false;
   try {
-    products = await client.pages('/products?includeInactiveProducts=true&includeOnly=Id,Name,ProductCode,Barcode,PrimaryImage,ImageLocation,Status,ModifiedAt');
+    const since = full || !state.cursor ? '' : '&modifiedAfter=' + encodeURIComponent(state.cursor);
+    await client.pages('/products?includeInactiveProducts=true&includeOnly=' + LIST_FIELDS + since, results => {
+      for (const p of results) {
+        const id = String(pick(p, 'id'));
+        seen.add(id);
+        const code = JapanMasterImport.norm(pick(p, 'productCode'));
+        const entry = {...(known[id] || {j: null}), m: String(pick(p, 'modifiedAt') ?? ''), c: String(pick(p, 'productCode') ?? '').trim(), b: String(pick(p, 'barcode') ?? ''), n: String(pick(p, 'name') ?? ''), i: imageUrl(p), a: String(pick(p, 'status') ?? '')};
+        if (entry.j !== 0 && !entry.o && masterJapan.has(code)) Object.assign(entry, {j: 1, ...masterJapan.get(code)});
+        // Option A (11 Dec 2026): products that existed before the first full list are not
+        // checked one by one; the last Excel import decides which of them are Japanese.
+        if (entry.j == null && !state.baselineDone) entry.j = 0;
+        known[id] = entry.j === 0 ? {j: 0} : entry;
+      }
+      result.listed += results.length;
+    }, {essential: true});
+    listed = true;
   } catch (err) {
-    if (!(err instanceof QuotaError)) throw err;
-    log('Onsight 額度不足，這次先不讀，下次排程再試');
-    await saveState({doneDate: state.doneDate || ''});
-    return {complete: false, quota: true, products: 0, fetched: 0};
+    stopped(err);
   }
-  log('Onsight 商品共 ' + products.length + ' 筆');
-  const ids = new Set(products.map(p => String(pick(p, 'id'))));
-  for (const id of Object.keys(cache)) if (!ids.has(id)) delete cache[id];
-  // Custom fields need one call per product. Unchecked or changed products first,
-  // then a rolling re-check of the oldest ones (a custom field edit may not change modifiedAt).
-  const due = [],
-    recheck = [];
-  for (const p of products) {
-    const id = String(pick(p, 'id')),
-      c = cache[id];
-    if (!c || c.m !== String(pick(p, 'modifiedAt') ?? '')) due.push(p);
-    else recheck.push(p);
-  }
-  recheck.sort((a, b) => cache[String(pick(a, 'id'))].t - cache[String(pick(b, 'id'))].t);
-  const queue = [...due, ...recheck.slice(0, recheckPerRun)];
-  const seenNames = new Set();
-  let fetched = 0,
-    stoppedEarly = false;
-  for (const p of queue) {
-    if (usedToday() + 1 > budget.dayCalls || client.stats().remainingDay < budget.keepDayCalls) {
-      stoppedEarly = true;
-      break;
+  if (listed) {
+    if (full) {
+      for (const id of Object.keys(known)) if (!seen.has(id)) delete known[id];
+      state.lastFullAt = startedAt;
+      state.baselineDone = true;
     }
-    const id = String(pick(p, 'id'));
-    let list;
-    try {
-      list = await client.pages('/products/' + encodeURIComponent(id) + '/customfields?includeOnly=Name,Value');
-    } catch (err) {
-      if (!(err instanceof QuotaError)) throw err;
-      log('Onsight 今天的查詢額度已用完，已讀的進度先存起來，下次排程接著讀');
-      stoppedEarly = true;
-      break;
-    }
-    fetched++;
-    const f = readFields(list);
-    for (const k of Object.keys(f)) seenNames.add(k);
-    cache[id] = {
-      m: String(pick(p, 'modifiedAt') ?? ''),
-      t: now(),
-      o: f[FIELD.origin] || '',
-      k: f[FIELD.kind] || '',
-      b: f[FIELD.barcode] || ''
-    };
-    if (fetched % 500 === 0) {
-      await saveState({doneDate: state.doneDate || ''});
-      log('已讀取自訂欄位 ' + fetched + ' 筆');
+    state.cursor = onsightTime(startedAt - 10 * 60000); // overlap so nothing falls between runs
+    const pending = Object.keys(known).filter(id => known[id].j == null);
+    // New products only: one call each, a few per run, never when the allowance is low.
+    for (const id of pending.slice(0, NEW_FIELD_READS_PER_RUN)) {
+      try {
+        let list = [];
+        await client.pages('/products/' + id + '/customfields?includeOnly=Name,Value', r => {
+          list = list.concat(r);
+        });
+        const f = readFields(list),
+          o = f[FIELD.origin] || '';
+        known[id] = JapanMasterImport.isJapan(o) ? {...known[id], j: 1, o, k: f[FIELD.kind] || '', fb: f[FIELD.barcode] || ''} : {j: 0};
+        result.fieldReads++;
+      } catch (err) {
+        stopped(err);
+        break;
+      }
     }
   }
-  const missing = products.filter(p => !cache[String(pick(p, 'id'))]).length;
-  const complete = missing === 0;
-  await saveState({doneDate: complete ? today : state.doneDate || ''});
-  log('本次讀取自訂欄位 ' + fetched + ' 筆，尚未讀取 ' + missing + ' 筆');
-  const withOrigin = products.filter(p => cache[String(pick(p, 'id'))]?.o).length;
-  // A renamed custom field would silently drop every product; stop and say which names exist.
-  if (fetched >= 20 && !withOrigin) throw new OnsightError('找不到「Place of Production」自訂欄位。Onsight 目前的自訂欄位名稱：' + ([...seenNames].join('、') || '（無）'));
-  const result = {complete, products: products.length, fetched, missing, stoppedEarly};
-  if (!complete) {
-    log('資料尚未讀完，這次不更新網站資料，下次排程會接著讀');
-    return result;
-  }
-  const source = products.map(p => sourceRow(p, cache[String(pick(p, 'id'))]));
+  const unchecked = Object.keys(known).filter(id => known[id].j == null).length;
+  if (listed && !unchecked && !result.stop) state.doneDate = today;
+  await save();
+  result.calls = client.stats().calls;
+  result.unchecked = unchecked;
+  result.used24h = usage24h(state.callLog, now());
+  if (!state.baselineDone) return result;
+  // Publish the Japan list (unchecked new products join once read).
+  const source = Object.entries(known).filter(([, e]) => e.j === 1 && e.c).map(([id, e]) => ({...sourceRow({id, productCode: e.c, barcode: e.b, name: e.n, status: e.a}, {o: e.o, k: e.k, b: e.fb}), imgUrl: e.i || ''}));
+  if (!source.length) return result;
   const parsed = JapanMasterImport.fromSource(source);
   const rows = parsed.rows.map(r => [r.code, r.barcode, r.name, r.imgUrl, r.origin, r.itemKind, r.sourceActive ? 1 : 0]);
   rows.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
   const revision = hash(JSON.stringify(rows));
+  result.japan = rows.length;
   const previous = await store.getSnapshot();
-  const snapshot = {
+  if (previous?.revision === revision) return result;
+  await store.setSnapshot({
     version: ONSIGHT_SNAPSHOT_VERSION,
     syncedAt: new Date(now()).toISOString(),
     revision,
     complete: true,
-    // JSON string: Firestore cannot store nested arrays, and one string keeps index entries low.
     rowsJson: JSON.stringify(rows),
     count: rows.length,
-    stats: {total: products.length, japan: parsed.rows.length},
+    stats: {japan: rows.length, unchecked},
     warnings: parsed.warnings.slice(0, 50)
-  };
-  await store.setSnapshot(snapshot);
-  log('日本貨 ' + parsed.rows.length + ' 款' + (previous?.revision === revision ? '，內容與上次相同' : '，內容已更新'));
-  return {...result, japan: parsed.rows.length, changed: previous?.revision !== revision};
+  });
+  result.published = true;
+  return result;
 }
 
 // Short content fingerprint (FNV-1a, 2 rounds) so the site can tell whether the list changed.

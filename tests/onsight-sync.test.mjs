@@ -1,53 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createClient, runSync, readFields, imageUrl, sourceRow, hash, budgetFor, brisbaneDay} from '../scripts/onsight-sync/core.mjs';
-const OPEN = {dayCalls: 1e9, minGapMs: 0, keepDayCalls: 0};
+import {createClient, runSync, loadState, readFields, imageUrl, sourceRow, hash, allowed, usage24h, retryAfterMs, CAP_24H} from '../scripts/onsight-sync/core.mjs';
 import {snapshotSource, snapshotUsable} from '../src/shared/onsight-snapshot.js';
 import {JapanMasterImport} from '../src/shell/dom/domain/master-import.js';
 
 process.env.ONSIGHT_API_KEY = 'k';
 process.env.ONSIGHT_API_SECRET = 's';
+const T0 = Date.parse('2026-12-11T19:41:00Z'); // Saturday 05:41 Brisbane
 
-function fakeOnsight({products, fields, pageSize = 2, failFirst401 = false, rateLimitOnce = false, quotaAfter = Infinity}) {
+const P = (id, code, extra = {}) => ({Id: id, Name: 'O/S - Item ' + id, ProductCode: code, Barcode: extra.barcode ?? '49010050' + String(id).padStart(5, '0'), PrimaryImage: 'a.jpg', ImageLocation: 'https://img.example/p/', Status: extra.status || 'Active', ModifiedAt: extra.m || '2026-12-01T00:00:00'});
+const F = (origin, kind, barcode) => [{name: 'Place of Production', value: origin}, {name: 'Item Kind', value: kind}, ...(barcode ? [{name: 'Barcode', value: barcode}] : [])];
+
+function fakeOnsight({products, fields = {}, pageSize = 50, script = []}) {
   const log = [];
-  let issued = 0,
-    hit401 = !failFirst401,
-    hit429 = !rateLimitOnce;
+  let issued = 0;
   const http = async (method, path, headers = {}, body) => {
     log.push(method + ' ' + path);
+    const scripted = script.shift();
+    if (scripted) return scripted;
     if (method === 'POST' && path === '/apitokens') {
-      assert.equal(body.ApiKey, 'k');
       issued++;
       return {status: 201, headers: {}, json: {token: 'T' + issued}};
     }
     assert.equal(method, 'GET', 'sync must only read from Onsight');
-    if (!hit401) {
-      hit401 = true;
-      return {status: 401, headers: {}, json: null};
-    }
-    if (log.filter(l => l.startsWith('GET ')).length > quotaAfter) return {status: 429, headers: {}, json: {error: 'Daily rate limit exceeded', retry_after_seconds: 30000}};
-    if (!hit429) {
-      hit429 = true;
-      return {status: 429, headers: {}, json: {retry_after_seconds: 3}};
-    }
-    assert.ok(headers['X-Onsight-AuthToken']);
     const url = new URL('http://x' + path),
       page = Number(url.searchParams.get('page') || 0);
     const m = url.pathname.match(/^\/products\/(\d+)\/customfields$/);
-    const all = url.pathname === '/products' ? products : m ? fields[m[1]] || [] : null;
+    let all;
+    if (url.pathname === '/products') {
+      const since = url.searchParams.get('modifiedAfter');
+      all = since ? products.filter(p => p.ModifiedAt > since) : products;
+    } else all = m ? fields[m[1]] || [] : null;
     if (!all) return {status: 404, headers: {}, json: null};
-    const size = url.pathname === '/products' ? pageSize : 50;
-    return {
-      status: 200,
-      headers: {'x-ratelimit-remaining-day': '9000'},
-      json: {totalCount: all.length, totalPage: Math.max(1, Math.ceil(all.length / size)), results: all.slice(page * size, page * size + size)}
-    };
+    return {status: 200, headers: {'x-ratelimit-remaining-day': '9000'}, json: {totalCount: all.length, totalPage: Math.max(1, Math.ceil(all.length / pageSize)), results: all.slice(page * pageSize, page * pageSize + pageSize)}};
   };
-  return {http, log, issued: () => issued};
+  return {http, log, issued: () => issued, gets: () => log.filter(l => l.startsWith('GET ')).length};
 }
 
 function memoryStore(init = {}) {
-  const s = {...init};
+  const s = structuredClone(init);
   return {
     data: s,
     getToken: async () => s.token || null,
@@ -59,133 +50,152 @@ function memoryStore(init = {}) {
   };
 }
 
-const P = (id, code, extra = {}) => ({Id: id, Name: 'O/S - Item ' + id, ProductCode: code, Barcode: extra.barcode ?? '49010050' + String(id).padStart(5, '0'), PrimaryImage: 'a.jpg', ImageLocation: 'https://img.example/p/', Status: extra.status || 'Active', ModifiedAt: extra.m || '2026-12-01T00:00:00'});
-const F = (origin, kind, barcode) => [{name: 'Place of Production', value: origin}, {name: 'Item Kind', value: kind}, ...(barcode ? [{name: 'Barcode', value: barcode}] : [])];
+const master = {
+  masterJapanCodes: ['AKAG001', 'AKAF002'],
+  products: {
+    '4901005000001': {itemCode: 'AKAG001', placeOfProduction: 'JAPAN', itemKind: 'Dry', kind: 'dry'},
+    '4901005000003': {itemCode: 'AKAF002', placeOfProduction: 'JAPAN', itemKind: 'Frozen', kind: 'frozen'}
+  }
+};
+const baseProducts = () => [P(1, 'akag001'), P(2, 'KR100'), P(3, 'akaf002', {barcode: ''}), P(4, 'OLD9')];
 
-function setup(opts = {}) {
-  const products = opts.products || [P(1, 'akag001'), P(2, 'KR100'), P(3, 'akaf002', {barcode: ''}), P(4, 'akag003', {status: 'Inactive'})];
-  const fields = opts.fields || {1: F('JAPAN - Dry', 'Dry'), 2: F('KOREA', 'Dry'), 3: F('Japan Frozen', 'Frozen', '4901234567894'), 4: F('JAPAN', '')};
-  const api = fakeOnsight({products, fields, ...opts});
-  let t = Date.parse('2026-12-09T00:00:00Z');
-  const store = memoryStore(opts.store);
-  const client = createClient({http: api.http, sleep: async ms => (t += ms), log: () => {}, store, now: () => t, minGapMs: 0});
-  return {api, store, client, now: () => t, advance: ms => (t += ms)};
+async function run(api, store, t, opts = {}) {
+  const state = loadState(await store.getState());
+  const client = createClient({http: api.http, sleep: async ms => (t.now += ms), log: () => {}, store, now: () => t.now, state, minGapMs: 0});
+  return runSync({client, store, state, now: () => t.now, log: () => {}, master: opts.master || master});
 }
 
-test('ONS-01 field helpers read Onsight custom fields, image URL and either property casing', () => {
+test('ONS-01 helpers: fields, image URL, allow list, rolling usage, 429 wait', () => {
   assert.deepEqual(readFields([{Name: 'Place of Production Value', Value: ' JAPAN '}, {name: 'Item Kind', value: 'Frozen'}]), {'place of production': 'JAPAN', 'item kind': 'Frozen'});
   assert.equal(imageUrl({id: 7, primaryImage: 'x.png', imageLocation: 'https://i/'}), 'https://i/7/x.png');
-  assert.equal(imageUrl({id: 7, primaryImage: '', imageLocation: 'https://i/'}), '');
+  assert.ok(allowed('GET', '/products?page=0'));
+  assert.ok(allowed('GET', '/products/12/customfields?includeOnly=Name,Value&page=0'));
+  assert.ok(allowed('POST', '/apitokens'));
+  for (const [m, p] of [['PUT', '/products/1'], ['PATCH', '/products/1?stockCount=1'], ['DELETE', '/products/1'], ['GET', '/orders?page=0'], ['PUT', '/customers/1/externalkey'], ['POST', '/products'], ['GET', '/products/1']]) assert.equal(allowed(m, p), false, m + ' ' + p);
+  assert.equal(usage24h([[Math.floor((T0 - 86400000) / 60000) - 1, 50], [Math.floor(T0 / 60000) - 10, 3]], T0), 3);
+  assert.equal(retryAfterMs({json: {error: {code: 'rate_limit_exceeded', limit_type: 'day', retry_after_seconds: 10713}}}), 10713000);
+  assert.equal(retryAfterMs({json: null, headers: {'retry-after': '90'}}), 90000);
+  assert.equal(retryAfterMs({json: null, headers: {}}), 30 * 60000);
   const r = JapanMasterImport.row(sourceRow({productCode: 'abc1', name: 'O/S - 名', barcode: '', status: 'Active'}, {o: 'JAPAN', k: '冷凍', b: '4901234567894'}));
-  assert.deepEqual([r.code, r.barcode, r.name, r.kind, r.sourceActive, r.usedFallback], ['ABC1', '4901234567894', '名', 'frozen', true, true]);
+  assert.deepEqual([r.code, r.barcode, r.name, r.kind, r.sourceActive], ['ABC1', '4901234567894', '名', 'frozen', true]);
 });
 
-test('ONS-02 full sync keeps only Japan goods with the same rules as the Excel import', async () => {
-  const {store, client, now, api} = setup();
-  const result = await runSync({client, store, now, log: () => {}, budget: OPEN});
-  assert.equal(result.complete, true);
-  assert.equal(result.japan, 3);
+test('ONS-02 first run: one full list, no custom-field reads; Japan from the master; old unknown products not checked', async () => {
+  const api = fakeOnsight({products: baseProducts()});
+  const store = memoryStore(),
+    t = {now: T0};
+  const r = await run(api, store, t);
+  assert.equal(api.gets(), 1, '4 products = 1 page of 50');
+  assert.equal(r.fieldReads, 0);
+  assert.equal(r.japan, 2);
   const snap = store.data.snapshot;
   assert.ok(snapshotUsable(snap));
-  assert.equal(typeof snap.rowsJson, 'string');
-  assert.deepEqual(JSON.parse(snap.rowsJson).map(r => r[0]), ['AKAF002', 'AKAG001', 'AKAG003']);
-  assert.equal(typeof store.data.state.fieldsJson, 'string');
-  assert.ok(!('fields' in store.data.state), 'no large map field (Firestore index limit)');
-  const parsed = JapanMasterImport.fromSource(snapshotSource(snap));
-  const byCode = Object.fromEntries(parsed.rows.map(r => [r.code, r]));
-  assert.equal(byCode.AKAF002.kind, 'frozen');
-  assert.equal(byCode.AKAF002.barcode, '4901234567894', 'blank Barcode falls back to the Barcode custom field');
-  assert.equal(byCode.AKAG003.sourceActive, false);
-  assert.equal(byCode.AKAG001.name, 'Item 1');
-  assert.equal(byCode.AKAG001.imgUrl, 'https://img.example/p/1/a.jpg');
-  assert.ok(api.log.every(l => l.startsWith('GET ') || l === 'POST /apitokens'));
-  assert.equal(api.issued(), 1);
-  assert.equal(store.data.token.token, 'T1');
+  const rows = JapanMasterImport.fromSource(snapshotSource(snap)).rows;
+  assert.deepEqual(rows.map(x => [x.code, x.kind]), [['AKAF002', 'frozen'], ['AKAG001', 'dry']]);
+  assert.equal(rows[1].imgUrl, 'https://img.example/p/1/a.jpg');
+  assert.ok(api.log.every(l => l.startsWith('GET /products?') || l === 'POST /apitokens'));
+  assert.equal(store.data.state.doneDate, '2026-12-12');
+  assert.ok(Array.isArray(store.data.state.callLog) && typeof store.data.state.callLog[0] === 'number', 'stored flat for Firestore');
 });
 
-test('ONS-03 second run reuses the token and only re-reads changed products plus a small rolling batch', async () => {
-  const s = setup();
-  await runSync({client: s.client, store: s.store, now: s.now, log: () => {}, budget: OPEN});
-  const rev = s.store.data.snapshot.revision;
-  s.advance(86400000);
-  const api2 = fakeOnsight({products: [P(1, 'akag001', {m: '2026-12-08T00:00:00'}), P(2, 'KR100'), P(3, 'akaf002', {barcode: ''}), P(4, 'akag003', {status: 'Inactive'})], fields: {1: F('JAPAN', 'Frozen'), 2: F('KOREA', 'Dry'), 3: F('Japan Frozen', 'Frozen', '4901234567894'), 4: F('JAPAN', '')}});
-  const client2 = createClient({http: api2.http, sleep: async ms => s.advance(ms), log: () => {}, store: s.store, now: s.now, minGapMs: 0});
-  const r = await runSync({client: client2, store: s.store, now: s.now, log: () => {}, recheckPerRun: 1, budget: OPEN});
-  assert.equal(api2.issued(), 0, 'token stored between runs is reused');
-  assert.equal(r.fetched, 2, 'changed product + one rolling re-check');
-  assert.ok(api2.log.includes('GET /products/1/customfields?includeOnly=Name,Value&page=0'));
-  assert.notEqual(s.store.data.snapshot.revision, rev);
+test('ONS-03 next weekday: only changed products (modifiedAfter), a new product gets one custom-field read, token reused', async () => {
+  const products = baseProducts();
+  const api = fakeOnsight({products});
+  const store = memoryStore(),
+    t = {now: T0};
+  await run(api, store, t);
+  t.now += 2 * 86400000; // Monday 05:41 Brisbane
+  const changed = [...products.map(p => p.Id === 1 ? {...p, Name: 'Renamed', ModifiedAt: '2026-12-13T22:00:00'} : p), P(9, 'akag999', {m: '2026-12-13T23:00:00'})];
+  const api2 = fakeOnsight({products: changed, fields: {9: F('JAPAN', 'Dry')}});
+  const r = await run(api2, store, t);
+  assert.equal(api2.issued(), 0, 'stored token reused');
+  assert.ok(api2.log[0].includes('modifiedAfter='), 'only changed products');
+  assert.equal(r.listed, 2);
+  assert.equal(r.fieldReads, 1);
+  assert.equal(api2.gets(), 2);
+  const rows = JapanMasterImport.fromSource(snapshotSource(store.data.snapshot)).rows;
+  assert.deepEqual(rows.map(x => x.code), ['AKAF002', 'AKAG001', 'AKAG999']);
+  assert.equal(rows.find(x => x.code === 'AKAG001').name, 'Renamed');
+  const again = await run(api2, store, t);
+  assert.equal(again.stop, 'done');
+  assert.equal(api2.gets(), 2, 'backup run after a finished day makes no call');
 });
 
-test('ONS-04 expired token is replaced once; 429 waits and retries', async () => {
-  const {store, client, now} = setup({failFirst401: true, rateLimitOnce: true, store: {token: {token: 'OLD', issuedAt: '2026-12-08T00:00:00Z'}}});
-  const before = now();
-  const r = await runSync({client, store, now, log: () => {}, budget: OPEN});
-  assert.equal(r.complete, true);
-  assert.equal(store.data.token.token, 'T1');
-  assert.ok(now() - before >= 3000, 'waited retry_after_seconds');
+test('ONS-04 any 429 stops at once with no retry, and later runs make no call until the wait is over', async () => {
+  const api = fakeOnsight({products: baseProducts(), script: [{status: 201, headers: {}, json: {token: 'T'}}, {status: 429, headers: {}, json: {error: {code: 'rate_limit_exceeded', limit_type: 'minute', retry_after_seconds: 40}}}]});
+  const store = memoryStore(),
+    t = {now: T0};
+  const r = await run(api, store, t);
+  assert.match(r.stop, /429/);
+  assert.equal(api.gets(), 1, 'no retry');
+  assert.equal(store.data.state.blockedUntil, T0 + 40000);
+  assert.equal(usage24h(loadState(store.data.state).callLog, t.now), 1, 'the refused call is counted');
+  t.now += 20000;
+  const r2 = await run(api, store, t);
+  assert.equal(r2.stop, 'blocked');
+  assert.equal(api.gets(), 1);
+  t.now += 30000;
+  const r3 = await run(api, store, t);
+  assert.equal(r3.stop, '');
+  assert.equal(api.gets(), 2);
 });
 
-test('ONS-05 daily budget: an unfinished first pass saves progress, does not publish, and continues next day', async () => {
-  const {store, client, now, advance} = setup();
-  // 2 listing pages + 2 custom-field calls = 4 calls
-  const r = await runSync({client, store, now, log: () => {}, budget: {dayCalls: 4, keepDayCalls: 0}});
-  assert.equal(r.complete, false);
-  assert.equal(store.data.snapshot, undefined);
-  assert.equal(Object.keys(JSON.parse(store.data.state.fieldsJson)).length, 2);
-  assert.equal(store.data.state.usage.calls, 4);
-  const again = await runSync({client, store, now, log: () => {}, budget: {dayCalls: 4, keepDayCalls: 0}});
-  assert.equal(again.budget, true, 'later run the same day respects what was already used');
-  advance(86400000);
-  const s2 = createClient({http: fakeOnsight({products: [P(1, 'akag001'), P(2, 'KR100'), P(3, 'akaf002', {barcode: ''}), P(4, 'akag003', {status: 'Inactive'})], fields: {1: F('JAPAN - Dry', 'Dry'), 2: F('KOREA', 'Dry'), 3: F('Japan Frozen', 'Frozen', '4901234567894'), 4: F('JAPAN', '')}}).http, sleep: async ms => advance(ms), log: () => {}, store, now, minGapMs: 0});
-  const r2 = await runSync({client: s2, store, now, log: () => {}, budget: {dayCalls: 200, keepDayCalls: 0}, recheckPerRun: 0});
-  assert.equal(r2.complete, true);
-  assert.equal(r2.fetched, 2);
-  const r3 = await runSync({client: s2, store, now, log: () => {}, budget: {dayCalls: 200, keepDayCalls: 0}});
-  assert.equal(r3.skipped, true, 'backup run after a finished sync makes no Onsight calls');
+test('ONS-05 429 without a wait time blocks for 30 minutes', async () => {
+  const api = fakeOnsight({products: baseProducts(), script: [{status: 201, headers: {}, json: {token: 'T'}}, {status: 429, headers: {}, json: null}]});
+  const store = memoryStore();
+  await run(api, store, {now: T0});
+  assert.equal(store.data.state.blockedUntil, T0 + 30 * 60000);
 });
 
-test('ONS-06 a renamed origin field stops the sync and lists the names Onsight has', async () => {
-  const products = Array.from({length: 25}, (_, i) => P(i + 1, 'C' + i));
-  const fields = Object.fromEntries(products.map(p => [p.Id, [{name: 'Country', value: 'JAPAN'}]]));
-  const {store, client, now} = setup({products, fields, pageSize: 10});
-  await assert.rejects(runSync({client, store, now, log: () => {}, budget: OPEN}), /Place of Production.*country/);
-  assert.equal(store.data.snapshot, undefined);
+test('ONS-06 remaining allowance: under 4,000 listing only, under 2,000 stop', async () => {
+  const st = () => ({state: {v: 2, baselineDone: true, lastFullAt: T0, cursor: '2026-12-11T00:00:00', knownJson: '{}'}});
+  const store = memoryStore(st());
+  const api = fakeOnsight({products: [], script: [{status: 201, headers: {}, json: {token: 'T'}}, {status: 200, headers: {'x-ratelimit-remaining-day': '3500'}, json: {totalPage: 1, results: [P(1, 'akag001'), P(9, 'NEW1', {m: '2026-12-20T00:00:00'})]}}]});
+  const r = await run(api, store, {now: T0 + 3600000});
+  assert.equal(r.listed, 2);
+  assert.equal(r.fieldReads, 0, 'custom fields skipped when under 4,000');
+  assert.match(r.stop, /4000/);
+  const store2 = memoryStore(st());
+  const api2 = fakeOnsight({products: [], script: [{status: 201, headers: {}, json: {token: 'T'}}, {status: 200, headers: {'x-ratelimit-remaining-day': '1500'}, json: {totalPage: 3, results: [P(1, 'akag001')]}}]});
+  const r2 = await run(api2, store2, {now: T0 + 3600000});
+  assert.match(r2.stop, /2000/);
+  assert.equal(api2.gets(), 1, 'second page never requested');
+  assert.equal(store2.data.state.cursor, '2026-12-11T00:00:00', 'cursor not moved after an unfinished list');
 });
 
-test('ONS-07 Excel parse and API rows give the same master rows', () => {
+test('ONS-07 our own rolling 24-hour cap (200) stops before any call', async () => {
+  assert.equal(CAP_24H, 200);
+  const m = Math.floor((T0 - 3600000) / 60000);
+  const store = memoryStore({state: {v: 2, baselineDone: true, lastFullAt: T0, cursor: '2026-12-11T00:00:00', knownJson: '{}', callLog: [m, 200]}});
+  const api = fakeOnsight({products: baseProducts()});
+  const r = await run(api, store, {now: T0});
+  assert.match(r.stop, /200/);
+  assert.equal(api.log.length, 0, 'no call at all, not even a login');
+});
+
+test('ONS-08 401: at most one re-login per run', async () => {
+  const u = {status: 401, headers: {}, json: null};
+  const api = fakeOnsight({products: baseProducts(), script: [u, {status: 201, headers: {}, json: {token: 'T2'}}, u]});
+  const store = memoryStore({token: {token: 'OLD', issuedAt: new Date(T0 - 86400000).toISOString()}});
+  await assert.rejects(run(api, store, {now: T0}), /HTTP 401/);
+  assert.equal(api.log.filter(l => l === 'POST /apitokens').length, 1);
+});
+
+test('ONS-09 progress from the first version (custom fields already read) is kept', async () => {
+  const fieldsJson = JSON.stringify({2: {o: 'KOREA', k: 'Dry', b: '', m: 'x', t: 1}, 5: {o: 'JAPAN', k: 'Frozen', b: '', m: 'x', t: 1}});
+  const store = memoryStore({state: {fieldsJson}});
+  const api = fakeOnsight({products: [...baseProducts(), P(5, 'jpz5')]});
+  const r = await run(api, store, {now: T0});
+  assert.equal(r.fieldReads, 0);
+  const rows = JapanMasterImport.fromSource(snapshotSource(store.data.snapshot)).rows;
+  assert.deepEqual(rows.map(x => x.code), ['AKAF002', 'AKAG001', 'JPZ5']);
+});
+
+test('ONS-10 Excel parse and API rows give the same master rows', () => {
   const grid = [['Product Code', 'Barcode', 'Barcode Value', 'Product Name', 'Image URL', 'Place of Production Value', 'Item Kind Value', 'Is Active'], ['akag001', '', '4901234567894', 'O/S - 名', 'u', 'JAPAN', 'Frozen', 'No'], ['x1', '1', '', 'n', '', 'KOREA', '', 'Yes']];
   const a = JapanMasterImport.parse(grid);
   const b = JapanMasterImport.fromSource([{code: 'akag001', primaryBarcode: '', fallbackBarcode: '4901234567894', name: 'O/S - 名', imgUrl: 'u', origin: 'JAPAN', itemKind: 'Frozen', isActive: 'No'}, {code: 'x1', primaryBarcode: '1', origin: 'KOREA', isActive: 'Yes'}]);
   assert.deepEqual(a.rows, b.rows);
   assert.deepEqual(a.stats, b.stats);
-  assert.equal(hash('a'), hash('a'));
   assert.notEqual(hash('a'), hash('b'));
-});
-
-test('ONS-08 progress saved in the old map form (first run) is picked up', async () => {
-  const {store, client, now} = setup({store: {state: {fields: {1: {m: '2026-12-01T00:00:00', t: 1, o: 'JAPAN', k: 'Dry', b: ''}}}}});
-  const r = await runSync({client, store, now, log: () => {}, recheckPerRun: 0, budget: OPEN});
-  assert.equal(r.fetched, 3);
-  assert.equal(r.complete, true);
-});
-
-test('ONS-09 daily allowance used up: progress is kept and the run ends without an error', async () => {
-  const s1 = setup({quotaAfter: 3});
-  const r = await runSync({client: s1.client, store: s1.store, now: s1.now, log: () => {}, recheckPerRun: 0, budget: OPEN});
-  assert.equal(r.complete, false);
-  assert.equal(r.stoppedEarly, true);
-  assert.equal(Object.keys(JSON.parse(s1.store.data.state.fieldsJson)).length, 1);
-  assert.equal(s1.store.data.snapshot, undefined);
-  const s2 = setup({quotaAfter: 0});
-  const r2 = await runSync({client: s2.client, store: s2.store, now: s2.now, log: () => {}, budget: OPEN});
-  assert.deepEqual([r2.complete, r2.quota], [false, true]);
-});
-
-test('ONS-10 weekday and weekend allowances (Brisbane days)', () => {
-  const thu = Date.parse('2026-12-10T04:00:00Z'), sat = Date.parse('2026-12-12T00:00:00Z'), friNightUtc = Date.parse('2026-12-11T19:41:00Z');
-  assert.deepEqual(budgetFor(thu), {dayCalls: 1500, minGapMs: 6000, keepDayCalls: 5000, weekend: false});
-  assert.equal(budgetFor(sat).dayCalls, 4000);
-  assert.equal(brisbaneDay(friNightUtc).date, '2026-12-12');
-  assert.equal(budgetFor(friNightUtc).weekend, true, '05:41 Saturday Brisbane counts as weekend');
 });
