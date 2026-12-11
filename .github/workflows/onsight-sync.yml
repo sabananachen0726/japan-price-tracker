@@ -9,6 +9,11 @@ on:
     - cron: '41 19 * * *'
     - cron: '23 21 * * *'
   workflow_dispatch:
+    inputs:
+      full:
+        description: 'Read the full product list now (still within the 200-per-24h cap)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,3 +40,4 @@ jobs:
           ONSIGHT_API_KEY: ${{ secrets.ONSIGHT_API_KEY }}
           ONSIGHT_API_SECRET: ${{ secrets.ONSIGHT_API_SECRET }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          ONSIGHT_FULL: ${{ inputs.full }}

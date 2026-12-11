@@ -227,3 +227,22 @@ test('ONS-12 a product stored as not Japanese that later appears on a PI gets on
   const rows = JapanMasterImport.fromSource(snapshotSource(store.data.snapshot)).rows;
   assert.deepEqual(rows.map(x => [x.code, x.name]), [['HEA054', 'Item 7']]);
 });
+
+test('ONS-13 manual full list: runs after the day is done, but never past the 24-hour cap', async () => {
+  const st = callLog => ({state: {v: 2, baselineDone: true, lastFullAt: T0 - 3 * 86400000, cursor: '2026-12-11T00:00:00', knownJson: '{}', doneDate: '2026-12-12', callLog}});
+  const go = async (store, forceFull) => {
+    const state = loadState(await store.getState());
+    const api = fakeOnsight({products: baseProducts()});
+    const client = createClient({http: api.http, sleep: async () => {}, log: () => {}, store, now: () => T0, state, minGapMs: 0});
+    return [await runSync({client, store, state, now: () => T0, log: () => {}, master, forceFull}), api];
+  };
+  const [r1, a1] = await go(memoryStore(st([])), true);
+  assert.equal(r1.full, true);
+  assert.ok(!a1.log.find(l => l.startsWith('GET /products?')).includes('modifiedAfter'), 'full list, not incremental');
+  const [r2, a2] = await go(memoryStore(st([])), false);
+  assert.equal(r2.stop, 'done');
+  assert.equal(a2.log.length, 0);
+  const [r3, a3] = await go(memoryStore(st([Math.floor((T0 - 3600000) / 60000), 117])), true);
+  assert.equal(r3.stop, 'cap');
+  assert.equal(a3.log.length, 0);
+});

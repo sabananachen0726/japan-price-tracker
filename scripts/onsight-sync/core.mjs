@@ -232,7 +232,7 @@ export function loadState(raw) {
   return s;
 }
 
-export async function runSync({client, store, state, now, log, master, piContainers = {}, cap = CAP_24H}) {
+export async function runSync({client, store, state, now, log, master, piContainers = {}, cap = CAP_24H, forceFull = false}) {
   const today = brisbaneDay(now()).date;
   const known = loadKnown(state);
   const result = {calls: 0, listed: 0, fieldReads: 0, full: false, published: false, stop: ''};
@@ -259,7 +259,7 @@ export async function runSync({client, store, state, now, log, master, piContain
     log('Onsight 要求的等待時間還沒到（' + new Date(state.blockedUntil).toISOString() + ' UTC），這次完全不呼叫');
     return {...result, stop: 'blocked', used24h: usage24h(state.callLog, now())};
   }
-  if (state.doneDate === today) {
+  if (state.doneDate === today && !forceFull) {
     log('今天已經同步完成，這次不呼叫 Onsight');
     return {...result, stop: 'done', used24h: usage24h(state.callLog, now())};
   }
@@ -271,8 +271,12 @@ export async function runSync({client, store, state, now, log, master, piContain
     return pi.codes.has(code) ? pi.codes.get(code) : pi.barcodes.has(bc) ? pi.barcodes.get(bc) : null;
   };
   const used = usage24h(state.callLog, now());
-  let full = !state.baselineDone || now() - (state.lastFullAt || 0) > 8 * DAY || (brisbaneDay(now()).weekday === 0 && brisbaneDay(state.lastFullAt || 0).date !== today);
+  let full = forceFull || !state.baselineDone || now() - (state.lastFullAt || 0) > 8 * DAY || (brisbaneDay(now()).weekday === 0 && brisbaneDay(state.lastFullAt || 0).date !== today);
   if (full && state.baselineDone && cap - used < FULL_LIST_RESERVE) {
+    if (forceFull) {
+      log('24 小時額度不夠做完整列表（已用 ' + used + ' / ' + cap + '），這次不讀');
+      return {...result, stop: 'cap', used24h: used};
+    }
     full = false;
     log('24 小時額度不夠做完整列表，這次只讀有變動的商品');
   }
