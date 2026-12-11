@@ -199,3 +199,31 @@ test('ONS-10 Excel parse and API rows give the same master rows', () => {
   assert.deepEqual(a.stats, b.stats);
   assert.notEqual(hash('a'), hash('b'));
 });
+
+test('ONS-11 items on a Japanese PI count as Japanese without custom-field reads (kind from container)', async () => {
+  const pis = {JSR27B0102: {container: 'JSR27B0102', rows: [{itemCode: 'HEA054', barcode: '4977629315098'}]}, JSR27B0202F: {container: 'JSR27B0202F', rows: [{itemCode: '', barcode: '4901005000004'}]}};
+  const api = fakeOnsight({products: [...baseProducts(), P(7, 'hea054', {barcode: '4977629315098'}), P(8, 'FRZ8', {barcode: '4901005000004'})]});
+  const store = memoryStore();
+  const state = loadState(null);
+  const client = createClient({http: api.http, sleep: async () => {}, log: () => {}, store, now: () => T0, state, minGapMs: 0});
+  const r = await runSync({client, store, state, now: () => T0, log: () => {}, master, piContainers: pis});
+  assert.equal(r.fieldReads, 0);
+  const rows = JapanMasterImport.fromSource(snapshotSource(store.data.snapshot)).rows;
+  const by = Object.fromEntries(rows.map(x => [x.code, x]));
+  assert.equal(by.HEA054.name, 'Item 7');
+  assert.equal(by.HEA054.kind, 'dry');
+  assert.equal(by.FRZ8.kind, 'frozen', 'matched by barcode; F container = frozen');
+});
+
+test('ONS-12 a product stored as not Japanese that later appears on a PI gets one detail read', async () => {
+  const store = memoryStore({state: {v: 2, baselineDone: true, lastFullAt: T0 - 3600000, cursor: '2026-12-11T00:00:00', knownJson: JSON.stringify({7: {j: 0, c: 'HEA054', b: '4977629315098'}})}});
+  const detail = {status: 200, headers: {'x-ratelimit-remaining-day': '9000'}, json: P(7, 'HEA054', {barcode: '4977629315098'})};
+  const api = fakeOnsight({products: [], script: [{status: 201, headers: {}, json: {token: 'T'}}, {status: 200, headers: {'x-ratelimit-remaining-day': '9000'}, json: {totalPage: 1, results: []}}, detail]});
+  const state = loadState(await store.getState());
+  const client = createClient({http: api.http, sleep: async () => {}, log: () => {}, store, now: () => T0, state, minGapMs: 0});
+  const r = await runSync({client, store, state, now: () => T0, log: () => {}, master, piContainers: {JSR27B0102: {rows: [{itemCode: 'HEA054', barcode: '4977629315098'}]}}});
+  assert.equal(r.detailReads, 1);
+  assert.ok(api.log.includes('GET /products/7?includeOnly=Id,Name,ProductCode,Barcode,PrimaryImage,ImageLocation,Status,ModifiedAt'));
+  const rows = JapanMasterImport.fromSource(snapshotSource(store.data.snapshot)).rows;
+  assert.deepEqual(rows.map(x => [x.code, x.name]), [['HEA054', 'Item 7']]);
+});

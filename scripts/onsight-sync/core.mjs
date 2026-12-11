@@ -13,6 +13,7 @@
 //  - our own cap: CAP_24H calls in any rolling 24 hours (Sabrina's decision, 11 Dec 2026)
 // Logs carry counts only: the repository is public, so its Actions logs are too.
 import {JapanMasterImport} from '../../src/shell/dom/domain/master-import.js';
+import {kindFromContainer} from '../../src/shared/container-kind.js';
 import {ONSIGHT_SNAPSHOT_VERSION} from '../../src/shared/onsight-snapshot.js';
 export {snapshotSource} from '../../src/shared/onsight-snapshot.js';
 
@@ -21,6 +22,7 @@ export const MIN_GAP_MS = 2000;
 export const ESSENTIAL_BELOW = 4000;
 export const STOP_BELOW = 2000;
 export const NEW_FIELD_READS_PER_RUN = 20;
+export const DETAIL_READS_PER_RUN = 20;
 export const FULL_LIST_RESERVE = 130; // about 116 pages for ~5,800 products, plus margin
 const DAY = 86400000;
 const DEFAULT_BLOCK_MS = 30 * 60000;
@@ -29,6 +31,7 @@ const LIST_FIELDS = 'Id,Name,ProductCode,Barcode,PrimaryImage,ImageLocation,Stat
 export const ALLOWED = [
   ['POST', /^\/apitokens$/],
   ['GET', /^\/products\?[^/]*$/],
+  ['GET', /^\/products\/\d+\?[^/]*$/],
   ['GET', /^\/products\/\d+\/customfields\?[^/]*$/]
 ];
 export const allowed = (method, path) => ALLOWED.some(([m, re]) => m === method && re.test(path));
@@ -200,6 +203,24 @@ export function masterIndex(main) {
   return out;
 }
 
+// Items on the Japanese suppliers' PIs (SilkRoad / Tencho) are Japanese goods, so they need
+// no custom-field read either. Kind comes from the container number (…F = frozen).
+export function piIndex(containers) {
+  const codes = new Map(),
+    barcodes = new Map();
+  for (const [name, c] of Object.entries(containers || {})) {
+    const kind = kindFromContainer(c?.container || name);
+    for (const row of c?.rows || []) {
+      const code = JapanMasterImport.norm(row?.itemCode),
+        bc = JapanMasterImport.barcode(row?.barcode);
+      if (code && !code.startsWith('__')) codes.set(code, kind || codes.get(code) || '');
+      if (bc) barcodes.set(bc, kind || barcodes.get(bc) || '');
+    }
+  }
+  return {codes, barcodes};
+}
+const kindLabel = k => k === 'frozen' ? 'Frozen' : k === 'dry' ? 'Dry' : '';
+
 // Firestore cannot hold arrays of arrays, so callLog is stored flat.
 export function loadState(raw) {
   const s = {...(raw || {})};
@@ -211,7 +232,7 @@ export function loadState(raw) {
   return s;
 }
 
-export async function runSync({client, store, state, now, log, master, cap = CAP_24H}) {
+export async function runSync({client, store, state, now, log, master, piContainers = {}, cap = CAP_24H}) {
   const today = brisbaneDay(now()).date;
   const known = loadKnown(state);
   const result = {calls: 0, listed: 0, fieldReads: 0, full: false, published: false, stop: ''};
@@ -242,7 +263,13 @@ export async function runSync({client, store, state, now, log, master, cap = CAP
     log('今天已經同步完成，這次不呼叫 Onsight');
     return {...result, stop: 'done', used24h: usage24h(state.callLog, now())};
   }
-  const masterJapan = masterIndex(master);
+  const masterJapan = masterIndex(master),
+    pi = piIndex(piContainers);
+  const onPi = e => {
+    const code = JapanMasterImport.norm(e.c),
+      bc = JapanMasterImport.barcode(e.b);
+    return pi.codes.has(code) ? pi.codes.get(code) : pi.barcodes.has(bc) ? pi.barcodes.get(bc) : null;
+  };
   const used = usage24h(state.callLog, now());
   let full = !state.baselineDone || now() - (state.lastFullAt || 0) > 8 * DAY || (brisbaneDay(now()).weekday === 0 && brisbaneDay(state.lastFullAt || 0).date !== today);
   if (full && state.baselineDone && cap - used < FULL_LIST_RESERVE) {
@@ -264,8 +291,10 @@ export async function runSync({client, store, state, now, log, master, cap = CAP
         if (entry.j !== 0 && !entry.o && masterJapan.has(code)) Object.assign(entry, {j: 1, ...masterJapan.get(code)});
         // Option A (11 Dec 2026): products that existed before the first full list are not
         // checked one by one; the last Excel import decides which of them are Japanese.
+        if (entry.j !== 1 && !masterJapan.has(code) && onPi(entry) != null) Object.assign(entry, {j: 1, o: entry.o || 'JAPAN', k: entry.k || kindLabel(onPi(entry))});
         if (entry.j == null && !state.baselineDone) entry.j = 0;
-        known[id] = entry.j === 0 ? {j: 0} : entry;
+        // Non-Japanese products keep only code and barcode, so a later PI can still claim them.
+        known[id] = entry.j === 0 ? {j: 0, c: entry.c, b: entry.b} : entry;
       }
       result.listed += results.length;
     }, {essential: true});
@@ -280,9 +309,26 @@ export async function runSync({client, store, state, now, log, master, cap = CAP
       state.baselineDone = true;
     }
     state.cursor = onsightTime(startedAt - 10 * 60000); // overlap so nothing falls between runs
+    // Products already known as not Japanese but now on a Japanese PI: read their details
+    // (one call each, a few per run) since only code and barcode were kept.
+    for (const [id, e] of Object.entries(known)) {
+      if (e.j === 0 && (e.c || e.b) && onPi(e) != null) known[id] = {...e, j: 1, o: 'JAPAN', k: kindLabel(onPi(e)), needsDetail: 1};
+    }
+    for (const id of Object.keys(known).filter(id => known[id].needsDetail).slice(0, DETAIL_READS_PER_RUN)) {
+      try {
+        const p = await client.get('/products/' + id + '?includeOnly=' + LIST_FIELDS);
+        const e = known[id];
+        known[id] = {...e, m: String(pick(p, 'modifiedAt') ?? ''), c: String(pick(p, 'productCode') ?? e.c ?? '').trim(), b: String(pick(p, 'barcode') ?? e.b ?? ''), n: String(pick(p, 'name') ?? ''), i: imageUrl(p), a: String(pick(p, 'status') ?? '')};
+        delete known[id].needsDetail;
+        result.detailReads = (result.detailReads || 0) + 1;
+      } catch (err) {
+        stopped(err);
+        break;
+      }
+    }
     const pending = Object.keys(known).filter(id => known[id].j == null);
     // New products only: one call each, a few per run, never when the allowance is low.
-    for (const id of pending.slice(0, NEW_FIELD_READS_PER_RUN)) {
+    for (const id of result.stop ? [] : pending.slice(0, NEW_FIELD_READS_PER_RUN)) {
       try {
         let list = [];
         await client.pages('/products/' + id + '/customfields?includeOnly=Name,Value', r => {
@@ -290,7 +336,7 @@ export async function runSync({client, store, state, now, log, master, cap = CAP
         });
         const f = readFields(list),
           o = f[FIELD.origin] || '';
-        known[id] = JapanMasterImport.isJapan(o) ? {...known[id], j: 1, o, k: f[FIELD.kind] || '', fb: f[FIELD.barcode] || ''} : {j: 0};
+        known[id] = JapanMasterImport.isJapan(o) ? {...known[id], j: 1, o, k: f[FIELD.kind] || '', fb: f[FIELD.barcode] || ''} : {j: 0, c: known[id].c, b: known[id].b};
         result.fieldReads++;
       } catch (err) {
         stopped(err);
@@ -298,7 +344,7 @@ export async function runSync({client, store, state, now, log, master, cap = CAP
       }
     }
   }
-  const unchecked = Object.keys(known).filter(id => known[id].j == null).length;
+  const unchecked = Object.keys(known).filter(id => known[id].j == null || known[id].needsDetail).length;
   if (listed && !unchecked && !result.stop) state.doneDate = today;
   await save();
   result.calls = client.stats().calls;
@@ -306,7 +352,7 @@ export async function runSync({client, store, state, now, log, master, cap = CAP
   result.used24h = usage24h(state.callLog, now());
   if (!state.baselineDone) return result;
   // Publish the Japan list (unchecked new products join once read).
-  const source = Object.entries(known).filter(([, e]) => e.j === 1 && e.c).map(([id, e]) => ({...sourceRow({id, productCode: e.c, barcode: e.b, name: e.n, status: e.a}, {o: e.o, k: e.k, b: e.fb}), imgUrl: e.i || ''}));
+  const source = Object.entries(known).filter(([, e]) => e.j === 1 && e.c && !e.needsDetail).map(([id, e]) => ({...sourceRow({id, productCode: e.c, barcode: e.b, name: e.n, status: e.a}, {o: e.o, k: e.k, b: e.fb}), imgUrl: e.i || ''}));
   if (!source.length) return result;
   const parsed = JapanMasterImport.fromSource(source);
   const rows = parsed.rows.map(r => [r.code, r.barcode, r.name, r.imgUrl, r.origin, r.itemKind, r.sourceActive ? 1 : 0]);

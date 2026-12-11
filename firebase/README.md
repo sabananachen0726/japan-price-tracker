@@ -53,11 +53,14 @@ allowance (60 calls a rolling minute, 10,000 a rolling 24 hours, refused calls i
 is shared by every integration, so the job follows the rules at the top of
 `scripts/onsight-sync/core.mjs`:
 
-- allow list: only `POST /apitokens`, `GET /products?…`, `GET /products/{id}/customfields?…`
+- allow list: only `POST /apitokens`, `GET /products?…`, `GET /products/{id}?…`, `GET /products/{id}/customfields?…`
 - weekdays read only products changed since the last run (`modifiedAfter`); a full list
   (about 116 pages of 50) once a week on Sunday
 - custom fields only for products new since the first full list (at most 20 a run);
-  existing products take origin/kind from the site's master (last Excel import)
+  existing products take origin/kind from the site's master (last Excel import), and
+  items on the Japanese suppliers' PIs count as Japanese (kind from the container number);
+  a product already stored as non-Japanese that appears on a PI gets one
+  `GET /products/{id}` (at most 20 a run)
 - one request at a time, 2 s apart; token reused up to 6 days; one re-login per run
 - any 429 stops the run at once, no retry, and blocks calls until Onsight's wait
   (or 30 minutes) has passed; Remaining-Day < 4,000 → listing only, < 2,000 → stop
