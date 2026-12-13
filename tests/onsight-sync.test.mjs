@@ -74,7 +74,9 @@ test('ONS-01 helpers: fields, image URL, allow list, rolling usage, 429 wait', (
   for (const [m, p] of [['PUT', '/products/1'], ['PATCH', '/products/1?stockCount=1'], ['DELETE', '/products/1'], ['GET', '/orders?page=0'], ['PUT', '/customers/1/externalkey'], ['POST', '/products'], ['GET', '/products/1']]) assert.equal(allowed(m, p), false, m + ' ' + p);
   assert.equal(usage24h([[Math.floor((T0 - 86400000) / 60000) - 1, 50], [Math.floor(T0 / 60000) - 10, 3]], T0), 3);
   assert.equal(retryAfterMs({json: {error: {code: 'rate_limit_exceeded', limit_type: 'day', retry_after_seconds: 10713}}}), 10713000);
-  assert.equal(retryAfterMs({json: null, headers: {'retry-after': '90'}}), 90000);
+  assert.equal(retryAfterMs({json: {error: {code: 'rate_limit_exceeded', limit_type: 'minute', retry_after_seconds: 38}}}), 38000, 'minute limit: the seconds given');
+  assert.equal(retryAfterMs({json: {error: {code: 'rate_limit_exceeded', limit_type: 'day', retry_after_seconds: 120}}}), 30 * 60000, '24-hour limit: at least 30 minutes');
+  assert.equal(retryAfterMs({json: null, headers: {'retry-after': '5400'}}), 5400000);
   assert.equal(retryAfterMs({json: null, headers: {}}), 30 * 60000);
   const r = JapanMasterImport.row(sourceRow({productCode: 'abc1', name: 'O/S - 名', barcode: '', status: 'Active'}, {o: 'JAPAN', k: '冷凍', b: '4901234567894'}));
   assert.deepEqual([r.code, r.barcode, r.name, r.kind, r.sourceActive], ['ABC1', '4901234567894', '名', 'frozen', true]);
@@ -173,12 +175,27 @@ test('ONS-07 our own rolling 24-hour cap (200) stops before any call', async () 
   assert.equal(api.log.length, 0, 'no call at all, not even a login');
 });
 
-test('ONS-08 401: at most one re-login per run', async () => {
+test('ONS-08 401: use a newer stored token if there is one, otherwise log in once; still 401 stops the run', async () => {
   const u = {status: 401, headers: {}, json: null};
   const api = fakeOnsight({products: baseProducts(), script: [u, {status: 201, headers: {}, json: {token: 'T2'}}, u]});
   const store = memoryStore({token: {token: 'OLD', issuedAt: new Date(T0 - 86400000).toISOString()}});
-  await assert.rejects(run(api, store, {now: T0}), /HTTP 401/);
+  const r = await run(api, store, {now: T0});
+  assert.match(r.stop, /401/);
   assert.equal(api.log.filter(l => l === 'POST /apitokens').length, 1);
+  assert.equal(store.data.state.loginLog.length, 1, 'login recorded for the 24-hour count');
+  // Stored token changed by someone else between calls: use it, no login.
+  const store2 = memoryStore({token: {token: 'OLD', issuedAt: new Date(T0 - 86400000).toISOString()}});
+  const api2 = fakeOnsight({products: baseProducts(), script: [u]});
+  const state = loadState(null);
+  const client = createClient({http: async (...a) => {
+    const res = await api2.http(...a);
+    if (res.status === 401) store2.data.token = {token: 'NEWER', issuedAt: new Date(T0).toISOString()};
+    return res;
+  }, sleep: async () => {}, log: () => {}, store: store2, now: () => T0, state, minGapMs: 0});
+  const r2 = await runSync({client, store: store2, state, now: () => T0, log: () => {}, master});
+  assert.equal(r2.stop, '');
+  assert.equal(api2.log.filter(l => l === 'POST /apitokens').length, 0);
+  assert.equal(client.stats().logins, 0);
 });
 
 test('ONS-09 progress from the first version (custom fields already read) is kept', async () => {

@@ -110,15 +110,22 @@ function recordCall(log, nowMs) {
   return out;
 }
 
+// 429 body: {"error":{"code":"rate_limit_exceeded","limit_type":"minute"|…,"retry_after_seconds":38}}.
+// Minute limit: wait the seconds given. 24-hour limit (or unknown): the seconds given, at least 30 minutes.
 export function retryAfterMs(res) {
-  const sec = Number(pick(pick(res.json, 'error'), 'retry_after_seconds')) || Number(pick(res.json, 'retry_after_seconds')) || Number(res.headers?.['retry-after']);
-  return Number.isFinite(sec) && sec > 0 ? sec * 1000 : DEFAULT_BLOCK_MS;
+  const err = pick(res.json, 'error');
+  const sec = Number(pick(err, 'retry_after_seconds')) || Number(pick(res.json, 'retry_after_seconds')) || Number(res.headers?.['retry-after']);
+  const ms = Number.isFinite(sec) && sec > 0 ? sec * 1000 : 0;
+  const minute = String(pick(err, 'limit_type') ?? pick(res.json, 'limit_type') ?? '').toLowerCase() === 'minute';
+  if (minute && ms) return ms;
+  return Math.max(ms, DEFAULT_BLOCK_MS);
 }
 
 export function createClient({http, sleep, log, store, now, state, minGapMs = MIN_GAP_MS, cap = CAP_24H}) {
   let token = null,
     last = 0,
     relogged = false,
+    logins = 0,
     calls = 0,
     remaining = Infinity; // only what Onsight said during this run
   async function send(method, path, headers, body) {
@@ -141,7 +148,9 @@ export function createClient({http, sleep, log, store, now, state, minGapMs = MI
     token = pick(res.json, 'token');
     if (!token) throw new OnsightError('Onsight 登入沒有回傳 token');
     await store.setToken({token, issuedAt: new Date(now()).toISOString()});
-    log('已取得新的 Onsight 登入憑證（' + (force ? '舊憑證被 Onsight 拒絕' : saved ? '舊憑證快到期' : '第一次登入') + '）');
+    logins++;
+    state.loginLog = [...(state.loginLog || []).filter(t => t > now() - DAY), now()];
+    log('已重新登入 Onsight（' + (force ? '舊憑證被 Onsight 拒絕' : saved ? '舊憑證快到期' : '沒有已存的憑證') + '）｜最近 24 小時登入 ' + state.loginLog.length + ' 次');
   }
   async function get(path, {essential = false} = {}) {
     if (remaining < STOP_BELOW) throw new StopError('Onsight 剩餘額度低於 ' + STOP_BELOW + '，整輪停止');
@@ -161,9 +170,14 @@ export function createClient({http, sleep, log, store, now, state, minGapMs = MI
       const ms = retryAfterMs(res);
       throw new StopError('Onsight 回覆用量已滿（HTTP 429），立即停止，' + Math.ceil(ms / 60000) + ' 分鐘內不再呼叫', {blockedUntil: now() + ms});
     }
-    if (res.status === 401 && !relogged) {
+    if (res.status === 401) {
+      // Once per run: first see whether the stored token was replaced (e.g. by a parallel run);
+      // only if not, log in again. Still 401 after that: stop this run.
+      if (relogged) throw new StopError('重新登入後 Onsight 仍回覆 401，這輪停止');
       relogged = true;
-      await login(true);
+      const saved = await store.getToken();
+      if (saved?.token && saved.token !== token && now() - Date.parse(saved.issuedAt) < 6 * DAY) token = saved.token;
+      else await login(true);
       return get(path, {essential});
     }
     throw new OnsightError('Onsight 讀取失敗（HTTP ' + res.status + '）');
@@ -178,7 +192,7 @@ export function createClient({http, sleep, log, store, now, state, minGapMs = MI
       if (!results.length || !Number.isFinite(total) || page + 1 >= total) return;
     }
   }
-  return {get, pages, stats: () => ({calls, remaining})};
+  return {get, pages, stats: () => ({calls, remaining, logins})};
 }
 
 // Products we know: id → {j: 1 Japan | 0 not | null unchecked, m, c, b, n, i, a, o, k, fb}.
@@ -245,6 +259,7 @@ export async function runSync({client, store, state, now, log, master, piContain
     lastFullAt: state.lastFullAt || 0,
     blockedUntil: state.blockedUntil || 0,
     callLog: (state.callLog || []).flat(),
+    loginLog: (state.loginLog || []).filter(t => t > now() - DAY),
     lastRemaining: Number.isFinite(state.lastRemaining) ? state.lastRemaining : null,
     doneDate: state.doneDate || '',
     updatedAt: new Date(now()).toISOString()
