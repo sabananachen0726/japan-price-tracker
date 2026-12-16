@@ -149,9 +149,13 @@ export function register(context) {
     if (aliases.some(a => a.startsWith(q))) return 86;
     if (name.startsWith(q)) return 78;
     if (fields.some(v => v.includes(q))) return itemCode.includes(q) || barcode.includes(q) ? 72 : 60;
+    // Loose "letters in order" matching only helps for name words (e.g. UL爽). A code-like
+    // part such as ASA27 must appear as one piece, or it matches almost everything.
+    const codeLike = t => /^[a-z0-9-]+$/.test(t) && /\d/.test(t);
     const tokens = q.split(/\s+/).filter(Boolean);
-    if (tokens.length > 1 && tokens.every(t => fields.some(v => v.includes(t)) || context.isOrderedSubsequence(t, compactCombined))) return 56;
-    if (context.isOrderedSubsequence(q, compactCombined)) return 52;
+    const tokenHit = t => fields.some(v => v.includes(t)) || !codeLike(t) && context.isOrderedSubsequence(t, compactCombined);
+    if (tokens.length > 1 && tokens.every(tokenHit)) return 56;
+    if (!codeLike(q.replace(/\s+/g, '')) && context.isOrderedSubsequence(q, compactCombined)) return 52;
     return 0;
   };
   context.renderCompareList = function renderCompareList() {
@@ -216,6 +220,8 @@ export function register(context) {
           if (qBarcode.startsWith(normalizedSearch)) score = 84;else if (qItemCode && qItemCode.startsWith(normalizedSearch)) score = 82;else if (qBarcode.includes(normalizedSearch)) score = 64;else if (qItemCode && qItemCode.includes(normalizedSearch)) score = 62;
           if (score) addScore(context.resolveToPrimaryBarcode(q.barcode), score);
         }
+        // Loose matches (score < 60) only when nothing matches as a whole piece.
+        if ([...scoreByPrimary.values()].some(v => v >= 60)) for (const [k, v] of scoreByPrimary) if (v < 60) scoreByPrimary.delete(k);
         targetPrimaryBarcodes = [...scoreByPrimary.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).map(([primary]) => primary);
       }
       if (targetPrimaryBarcodes.length === 0) {
